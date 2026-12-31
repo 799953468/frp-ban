@@ -1,5 +1,6 @@
-import { Button, Chip, Tabs, Tooltip } from "@heroui/react";
-import { Languages, Lock, Moon, Radio, Shield, Sun } from "lucide-react";
+import { GlobalUtilityButtons } from "@frp-ban/shared";
+import { Chip, Tabs, Tooltip } from "@heroui/react";
+import { Radio, Shield } from "lucide-react";
 import { getDict, type Lang } from "../lib/i18n";
 import type { ThemeMode } from "../lib/prefs";
 import type { ClientConnectionSnapshot, StreamHealth, TabKey } from "../types/api";
@@ -139,61 +140,19 @@ export function TopBar({
           </Tooltip>
         )}
 
-        <Tooltip delay={250}>
-          <Tooltip.Trigger>
-            <Button
-              size="sm"
-              variant="tertiary"
-              className="h-8 min-w-0 gap-1.5 px-2.5 text-xs font-semibold"
-              onPress={onToggleLang}
-              aria-label={t.langTooltip}
-            >
-              <Languages className="size-3.5" />
-              <span>{t.langToggle}</span>
-            </Button>
-          </Tooltip.Trigger>
-          <Tooltip.Content placement="bottom">
-            <p className="text-xs">{t.langTooltip}</p>
-          </Tooltip.Content>
-        </Tooltip>
-
-        <Tooltip delay={250}>
-          <Tooltip.Trigger>
-            <Button
-              size="sm"
-              variant="tertiary"
-              isIconOnly
-              className="size-8"
-              onPress={onToggleTheme}
-              aria-label={theme === "dark" ? t.themeLight : t.themeDark}
-            >
-              {theme === "dark" ? <Sun className="size-4" /> : <Moon className="size-4" />}
-            </Button>
-          </Tooltip.Trigger>
-          <Tooltip.Content placement="bottom">
-            <p className="text-xs">{theme === "dark" ? t.themeLight : t.themeDark}</p>
-          </Tooltip.Content>
-        </Tooltip>
-
-        {authenticated && (
-          <Tooltip delay={250}>
-            <Tooltip.Trigger>
-              <Button
-                size="sm"
-                variant="tertiary"
-                className="h-8 gap-1.5 px-2.5 text-xs font-medium"
-                onPress={onLock}
-                aria-label={t.lockTooltip}
-              >
-                <Lock className="size-3.5" />
-                <span className="hidden md:inline">{t.lock}</span>
-              </Button>
-            </Tooltip.Trigger>
-            <Tooltip.Content placement="bottom">
-              <p className="text-xs">{t.lockTooltip}</p>
-            </Tooltip.Content>
-          </Tooltip>
-        )}
+        <GlobalUtilityButtons
+          authenticated={authenticated}
+          langToggleLabel={t.langToggle}
+          langTooltip={t.langTooltip}
+          theme={theme}
+          themeLightTooltip={t.themeLight}
+          themeDarkTooltip={t.themeDark}
+          lockLabel={t.lock}
+          lockTooltip={t.lockTooltip}
+          onToggleLang={onToggleLang}
+          onToggleTheme={onToggleTheme}
+          onLock={onLock}
+        />
       </div>
     </header>
   );

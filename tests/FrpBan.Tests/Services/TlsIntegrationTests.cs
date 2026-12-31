@@ -40,7 +40,7 @@ public class TlsIntegrationTests : IAsyncLifetime
         await File.WriteAllBytesAsync(Path.Combine(_directory, "server.pfx"), certificate.Export(X509ContentType.Pfx));
         await File.WriteAllBytesAsync(Path.Combine(_directory, "client.pfx"), client.Export(X509ContentType.Pfx));
         await File.WriteAllBytesAsync(Path.Combine(_directory, "other.pfx"), otherClient.Export(X509ContentType.Pfx));
-        _bans.Setup(service => service.BanAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<int?>()))
+        _bans.Setup(service => service.BanAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<int?>(), It.IsAny<string?>()))
             .ReturnsAsync(BanStatus.Applied);
         _server = await StartServerAsync();
     }
@@ -94,7 +94,7 @@ public class TlsIntegrationTests : IAsyncLifetime
             client.SendPingAsync(CancellationToken.None),
         });
         Assert.All(await Task.WhenAll(exchanges), Assert.True);
-        _bans.Verify(service => service.BanAsync(It.IsAny<string>(), "test", 60), Times.Exactly(20));
+        _bans.Verify(service => service.BanAsync(It.IsAny<string>(), "test", 60, It.IsAny<string?>()), Times.Exactly(20));
     }
 
     [Fact]
@@ -125,7 +125,7 @@ public class TlsIntegrationTests : IAsyncLifetime
     public async Task StorageFailure_IsRetriedUntilTheBanIsDurable()
     {
         var attempts = 0;
-        _bans.Setup(service => service.BanAsync("192.0.2.18", "retry", 60))
+        _bans.Setup(service => service.BanAsync("192.0.2.18", "retry", 60, It.IsAny<string?>()))
             .Returns(() => Interlocked.Increment(ref attempts) == 1
                 ? Task.FromException<BanStatus>(new IOException("disk full"))
                 : Task.FromResult(BanStatus.Applied));
@@ -167,10 +167,10 @@ public class TlsIntegrationTests : IAsyncLifetime
         {
             BanFilePath = Path.Combine(_directory, "bans.json"),
         }), NullLogger<BanService>.Instance);
-        _bans.Setup(service => service.BanAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<int?>()))
-            .Returns((string ip, string reason, int? duration) =>
+        _bans.Setup(service => service.BanAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<int?>(), It.IsAny<string?>()))
+            .Returns((string ip, string reason, int? duration, string? node) =>
             {
-                return store.BanAsync(ip, reason, duration);
+                return store.BanAsync(ip, reason, duration, node);
             });
         using var client = CreateClient();
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
@@ -279,7 +279,7 @@ public class TlsIntegrationTests : IAsyncLifetime
         using var client = CreateClient();
         using var stopping = new CancellationTokenSource();
         var delivered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        _bans.Setup(service => service.BanAsync("192.0.2.17", "queued", 60))
+        _bans.Setup(service => service.BanAsync("192.0.2.17", "queued", 60, It.IsAny<string?>()))
             .Returns(() => { delivered.TrySetResult(); return Task.FromResult(BanStatus.Applied); });
         var delivery = new BanDeliveryService(client, Options.Create(new ClientSettings()),
             NullLogger<BanDeliveryService>.Instance);
@@ -317,7 +317,7 @@ public class TlsIntegrationTests : IAsyncLifetime
         Assert.True(await client.ConnectAsync(CancellationToken.None));
         Assert.True(await client.SendPingAsync(CancellationToken.None));
         Assert.False(await SendBanAsync(client, "192.0.2.1", "test", 60, CancellationToken.None));
-        _bans.Verify(service => service.BanAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<int?>()), Times.Never);
+        _bans.Verify(service => service.BanAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<int?>(), It.IsAny<string?>()), Times.Never);
     }
 
     [Fact]
@@ -336,7 +336,7 @@ public class TlsIntegrationTests : IAsyncLifetime
         await tls.WriteAsync(payload, deadline.Token);
         Assert.IsType<ErrorMessage>(await MessageTransport.ReadAsync(tls, deadline.Token));
         Assert.Null(await MessageTransport.ReadAsync(tls, deadline.Token));
-        _bans.Verify(service => service.BanAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<int?>()), Times.Never);
+        _bans.Verify(service => service.BanAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<int?>(), It.IsAny<string?>()), Times.Never);
     }
 
     [Fact]
@@ -364,7 +364,7 @@ public class TlsIntegrationTests : IAsyncLifetime
             Reconnection = new ReconnectionSettings { InitialDelayMs = 50, MaxDelayMs = 100 },
         });
         var delivered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        _bans.Setup(service => service.BanAsync("192.0.2.30", It.IsAny<string>(), 60))
+        _bans.Setup(service => service.BanAsync("192.0.2.30", It.IsAny<string>(), 60, It.IsAny<string?>()))
             .Returns(() => { delivered.TrySetResult(); return Task.FromResult(BanStatus.Applied); });
         using var connection = new ClientConnectionService(settings, NullLogger<ClientConnectionService>.Instance);
         var worker = new ClientWorker(settings, new RulesLoader(NullLogger<RulesLoader>.Instance),
@@ -459,6 +459,53 @@ public class TlsIntegrationTests : IAsyncLifetime
         using var client = new TcpClient();
         await client.ConnectAsync("127.0.0.1", _server.LocalEndpoint!.Port, deadline.Token);
         Assert.Equal(0, await client.GetStream().ReadAsync(new byte[1], deadline.Token));
+    }
+
+    [Fact]
+    public async Task AuthenticatedClientNodeName_IsTrackedInConnectedNodesAndStampedOnBans()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var nodes = new ConnectedNodeRegistry();
+        var banPath = Path.Combine(_directory, "node-attr-bans.json");
+        var settings = new PluginSettings
+        {
+            Token = Token,
+            BanFilePath = banPath,
+            Tls = new TlsSettings
+            {
+                Enabled = true,
+                TcpListenerEnabled = true,
+                Port = 0,
+                CertificatePath = Path.Combine(_directory, "server.pfx"),
+            },
+        };
+        await using var banService = new BanService(Options.Create(settings), NullLogger<BanService>.Instance);
+        var server = new TcpServerService(NullLogger<TcpServerService>.Instance, Options.Create(settings), banService, nodes);
+        _servers.Add(server);
+        await server.StartAsync(deadline.Token);
+
+        var clientSettings = new ClientSettings
+        {
+            ServerAddress = "127.0.0.1",
+            ServerPort = server.LocalEndpoint!.Port,
+            Token = Token,
+            NodeName = "edge-tokyo-01",
+            Tls = new ClientTlsSettings { CaCertificatePath = AuthorityPath },
+        };
+        using var conn = new ClientConnectionService(Options.Create(clientSettings), NullLogger<ClientConnectionService>.Instance);
+        Assert.True(await conn.ConnectAsync(deadline.Token));
+
+        var connected = Assert.Single(nodes.GetConnectedNodes());
+        Assert.Equal("edge-tokyo-01", connected.NodeName);
+
+        var status = await conn.SendBanRequestAsync(new BanRequestMessage("198.51.100.77", "sshd", 3600), deadline.Token);
+        Assert.Equal(BanStatus.Applied, status);
+
+        var entry = Assert.Single(banService.GetActiveBans());
+        Assert.Equal("edge-tokyo-01", entry.SourceNode);
+        Assert.Equal(1, Assert.Single(nodes.GetConnectedNodes()).BansSubmitted);
+
+        conn.Disconnect();
     }
 
     public async Task DisposeAsync()

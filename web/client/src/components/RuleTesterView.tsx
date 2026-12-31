@@ -1,4 +1,4 @@
-import { Alert, Button, Card, Chip, Spinner, Table, Tabs, TextArea } from "@heroui/react";
+import { Alert, Button, Card, Chip, CloseButton, Spinner, Table, Tabs, TextArea, Tooltip } from "@heroui/react";
 import {
   FileCode2,
   FlaskConical,
@@ -6,6 +6,7 @@ import {
   Play,
   Plus,
   RefreshCw,
+  RotateCcw,
   Sparkles,
   Trash2,
 } from "lucide-react";
@@ -31,12 +32,17 @@ interface RuleTesterViewProps {
   rules: ClientRuleDto[];
   enabledCount: number;
   totalCount: number;
+  activeMonitorCount: number;
   rulesLoading: boolean;
+  reloadingRules: boolean;
+  reloadFeedback: string;
   rulesError: string;
   logs: ClientLogEntry[];
   externalPrefill: { ruleName?: string | null; line: string } | null;
   onConsumeExternalPrefill: () => void;
+  onDismissReloadFeedback: () => void;
   onRefreshRules: () => void;
+  onHotReloadRules: () => void;
   onRunTest: (payload: RuleTestRequest) => Promise<RuleTestResult>;
 }
 
@@ -45,12 +51,17 @@ export function RuleTesterView({
   rules,
   enabledCount,
   totalCount,
+  activeMonitorCount,
   rulesLoading,
+  reloadingRules,
+  reloadFeedback,
   rulesError,
   logs,
   externalPrefill,
   onConsumeExternalPrefill,
+  onDismissReloadFeedback,
   onRefreshRules,
+  onHotReloadRules,
   onRunTest,
 }: RuleTesterViewProps) {
   const t = getDict(lang);
@@ -88,7 +99,9 @@ export function RuleTesterView({
   const recentRealLines = useMemo(() => {
     const sourceLogs = logs.filter((e) => {
       if (e.stream !== "source") return false;
-      if (selectedRule) return e.ruleName === selectedRule.name;
+      if (selectedRule) {
+        return e.ruleName === selectedRule.name || Boolean(e.ruleNames?.includes(selectedRule.name));
+      }
       return true;
     });
     // Take latest 20 unique consecutive lines
@@ -179,25 +192,62 @@ export function RuleTesterView({
     <div className="flex h-[calc(100dvh-56px)] w-full flex-col overflow-hidden bg-background lg:flex-row">
       {/* Left Compact Clickable Rule Selector Rail */}
       <aside className="flex max-h-60 w-full shrink-0 flex-col border-b border-border bg-surface lg:max-h-none lg:w-72 lg:border-r lg:border-b-0">
-        <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border px-3.5">
-          <div className="flex items-center gap-2">
-            <span className="text-xs font-semibold text-foreground">{t.testerRailTitle}</span>
-            <Chip size="sm" variant="soft" color="default" className="h-5 px-1.5 font-mono text-[11px]">
+        <div className="flex shrink-0 flex-col gap-1.5 border-b border-border px-3.5 py-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="whitespace-nowrap text-xs font-semibold text-foreground">{t.testerRailTitle}</span>
+            <div className="flex items-center gap-1">
+              <Tooltip delay={250}>
+                <Tooltip.Trigger>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    className="h-7 gap-1 px-2 text-[11px] font-medium"
+                    isDisabled={reloadingRules}
+                    onPress={onHotReloadRules}
+                    aria-label={t.hotReloadBtn}
+                  >
+                    {reloadingRules ? <Spinner size="sm" /> : <RotateCcw className="size-3" />}
+                    <span>{reloadingRules ? t.hotReloading : t.hotReloadBtn}</span>
+                  </Button>
+                </Tooltip.Trigger>
+                <Tooltip.Content placement="bottom">
+                  <p className="text-xs">{reloadingRules ? t.hotReloading : t.hotReloadBtn}</p>
+                </Tooltip.Content>
+              </Tooltip>
+              <Button
+                size="sm"
+                variant="ghost"
+                isIconOnly
+                className="size-7 text-muted"
+                isDisabled={rulesLoading}
+                onPress={onRefreshRules}
+                aria-label={t.refresh}
+              >
+                {rulesLoading ? <Spinner size="sm" /> : <RefreshCw className="size-3.5" />}
+              </Button>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Chip size="sm" variant="soft" color="default" className="h-5 px-2 font-mono text-[11px]">
               {t.enabledOfTotal(enabledCount, totalCount)}
             </Chip>
+            {activeMonitorCount > 0 && (
+              <Chip size="sm" variant="soft" color="accent" className="h-5 px-2 text-[11px]">
+                {t.sharedMonitorsBadge(activeMonitorCount)}
+              </Chip>
+            )}
           </div>
-          <Button
-            size="sm"
-            variant="ghost"
-            isIconOnly
-            className="size-7 text-muted"
-            isDisabled={rulesLoading}
-            onPress={onRefreshRules}
-            aria-label={t.refresh}
-          >
-            {rulesLoading ? <Spinner size="sm" /> : <RefreshCw className="size-3.5" />}
-          </Button>
         </div>
+
+        {reloadFeedback && (
+          <div className="p-2 pb-0">
+            <Alert status="success" className="text-xs">
+              <Alert.Indicator />
+              <Alert.Content><Alert.Description>{reloadFeedback}</Alert.Description></Alert.Content>
+              <CloseButton aria-label="Dismiss" onPress={onDismissReloadFeedback} />
+            </Alert>
+          </div>
+        )}
 
         {rulesError && (
           <div className="p-2">

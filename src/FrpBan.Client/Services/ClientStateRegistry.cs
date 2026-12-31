@@ -25,24 +25,47 @@ public sealed class ClientStateRegistry
         StartedAt = _time.GetUtcNow();
     }
 
+    private int _activeMonitorCount;
+    private DateTimeOffset? _lastRulesReloadAt;
+
     /// <summary>UTC timestamp when the client process initialized.</summary>
     public DateTimeOffset StartedAt { get; }
 
-    /// <summary>Publishes the compiled rules loaded at startup (both enabled and disabled).</summary>
-    public void SetRules(IReadOnlyList<CompiledRule> rules)
+    /// <summary>Number of deduplicated shared log-source monitors currently running.</summary>
+    public int ActiveMonitorCount => Volatile.Read(ref _activeMonitorCount);
+
+    /// <summary>UTC timestamp of the latest successful hot reload, if any.</summary>
+    public DateTimeOffset? LastRulesReloadAt
+    {
+        get
+        {
+            lock (_gate) return _lastRulesReloadAt;
+        }
+    }
+
+    /// <summary>Publishes compiled rules loaded at startup or hot reload, preserving counters for unchanged rule names.</summary>
+    public void SetRules(IReadOnlyList<CompiledRule> rules, int activeMonitorCount = 0, bool isReload = false)
     {
         ArgumentNullException.ThrowIfNull(rules);
         var copy = rules.ToArray();
-        var counters = new Dictionary<string, RuleCounters>(copy.Length, StringComparer.Ordinal);
-        foreach (var rule in copy)
-        {
-            counters[rule.Name] = new RuleCounters();
-        }
 
         lock (_gate)
         {
+            var counters = new Dictionary<string, RuleCounters>(copy.Length, StringComparer.Ordinal);
+            foreach (var rule in copy)
+            {
+                counters[rule.Name] = _counters.TryGetValue(rule.Name, out var existing)
+                    ? existing
+                    : new RuleCounters();
+            }
+
             _rules = copy;
             _counters = counters;
+            Volatile.Write(ref _activeMonitorCount, activeMonitorCount);
+            if (isReload)
+            {
+                _lastRulesReloadAt = _time.GetUtcNow();
+            }
         }
     }
 

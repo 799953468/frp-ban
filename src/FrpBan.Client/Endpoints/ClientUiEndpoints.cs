@@ -8,6 +8,7 @@ using FrpBan.Client.Models;
 using FrpBan.Client.Services;
 using FrpBan.Protocol;
 using FrpBan.Protocol.Security;
+using FrpBan.Protocol.Web;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
@@ -42,7 +43,8 @@ public static class ClientUiEndpoints
 
         app.Use(async (context, next) =>
         {
-            context.Response.Headers.CacheControl = "no-store";
+            var isApi = context.Request.Path.StartsWithSegments("/api", StringComparison.OrdinalIgnoreCase);
+            context.Response.Headers.CacheControl = isApi ? "no-store" : "no-cache";
             context.Response.Headers["X-Content-Type-Options"] = "nosniff";
             context.Response.Headers["Referrer-Policy"] = "no-referrer";
             context.Response.Headers["X-Frame-Options"] = "DENY";
@@ -58,7 +60,7 @@ public static class ClientUiEndpoints
                 return;
             }
 
-            if (context.Request.Path.StartsWithSegments("/api", StringComparison.OrdinalIgnoreCase))
+            if (isApi)
             {
                 if (!limiter.TryAcquire(IpAddressUtilities.Normalize(address.ToString())!))
                 {
@@ -80,19 +82,38 @@ public static class ClientUiEndpoints
             await next(context);
         });
 
-        var html = ReadAsset("index.html");
-        var css = ReadAsset("app.css");
-        var javascript = ReadAsset("app.js");
+        var html = PrecompressedAsset.FromText(ReadAsset("index.html"), "text/html; charset=utf-8");
+        var css = PrecompressedAsset.FromText(ReadAsset("app.css"), "text/css; charset=utf-8");
+        var javascript = PrecompressedAsset.FromText(ReadAsset("app.js"), "text/javascript; charset=utf-8");
 
-        app.MapGet("/", () => Results.Text(html, "text/html; charset=utf-8"));
-        app.MapGet("/app.css", () => Results.Text(css, "text/css; charset=utf-8"));
-        app.MapGet("/app.js", () => Results.Text(javascript, "text/javascript; charset=utf-8"));
+        app.MapGet("/", (HttpContext context) => ServeAsset(context, html));
+        app.MapGet("/app.css", (HttpContext context) => ServeAsset(context, css));
+        app.MapGet("/app.js", (HttpContext context) => ServeAsset(context, javascript));
         app.MapGet("/api/status", GetStatus);
         app.MapGet("/api/bans", ListBans);
         app.MapGet("/api/rules", ListRules);
+        app.MapPost("/api/rules/reload", ReloadRulesAsync);
         app.MapGet("/api/logs", ListLogs);
         app.MapGet("/api/logs/stream", StreamLogsAsync);
         app.MapPost("/api/rules/test", TestRulesAsync);
+    }
+
+    private static IResult ServeAsset(HttpContext context, PrecompressedAsset asset)
+    {
+        context.Response.Headers.ETag = asset.ETag;
+        context.Response.Headers.Vary = "Accept-Encoding";
+        if (asset.MatchesIfNoneMatch(context.Request.Headers.IfNoneMatch.ToString()))
+        {
+            return Results.StatusCode(StatusCodes.Status304NotModified);
+        }
+
+        var (payload, encoding) = asset.SelectRepresentation(context.Request.Headers.AcceptEncoding.ToString());
+        if (encoding is not null)
+        {
+            context.Response.Headers.ContentEncoding = encoding;
+        }
+
+        return Results.Bytes(payload, asset.ContentType);
     }
 
     private static bool IsAuthorized(HttpContext context, byte[] expectedHash)
@@ -226,8 +247,36 @@ public static class ClientUiEndpoints
                 RulesYamlSerializer.Serialize(def));
         }).ToArray();
 
-        var response = new ClientRuleListResponse(items, items.Count(item => item.Enabled), items.Length);
+        var response = new ClientRuleListResponse(
+            items,
+            items.Count(item => item.Enabled),
+            items.Length,
+            registry.ActiveMonitorCount,
+            registry.LastRulesReloadAt);
         return Results.Json(response, ClientUiJsonContext.Default.ClientRuleListResponse);
+    }
+
+    private static async Task<IResult> ReloadRulesAsync(
+        HttpContext context,
+        RuleReloadCoordinator? reloadCoordinator = null)
+    {
+        if (reloadCoordinator is null)
+        {
+            return Error("Rule hot reload is not configured.", StatusCodes.Status503ServiceUnavailable);
+        }
+
+        var result = await reloadCoordinator.ReloadAsync(context.RequestAborted).ConfigureAwait(false);
+        var dto = new ClientRuleReloadResponse(
+            result.Success,
+            result.EnabledCount,
+            result.TotalCount,
+            result.MonitorCount,
+            result.Error,
+            result.ReloadedAt);
+        return Results.Json(
+            dto,
+            ClientUiJsonContext.Default.ClientRuleReloadResponse,
+            statusCode: result.Success ? StatusCodes.Status200OK : StatusCodes.Status422UnprocessableEntity);
     }
 
     private static IResult ListLogs(HttpContext context, LiveLogBuffer buffer)

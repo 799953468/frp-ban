@@ -1,14 +1,16 @@
-import type { BanKindFilter, BanListResponse, CreateBanRequest } from "../types/api";
+import { apiFetch as sharedApiFetch, AuthError, copyText, downloadTextFile } from "@frp-ban/shared";
+import type {
+  BanKindFilter,
+  BanListResponse,
+  BatchRemoveBansResponse,
+  ConnectedNodesResponse,
+  CreateBanRequest,
+} from "../types/api";
 import { getDict, type Lang } from "./i18n";
 
-export class AuthError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "AuthError";
-  }
-}
+export { AuthError, copyText, downloadTextFile };
 
-export async function apiFetch<T>(
+export function apiFetch<T>(
   path: string,
   token: string,
   lang: Lang,
@@ -16,55 +18,23 @@ export async function apiFetch<T>(
   onUnauthorized?: () => void
 ): Promise<T> {
   const dict = getDict(lang);
-  const controller = new AbortController();
-  const timeout = window.setTimeout(() => controller.abort(), 15_000);
-
-  if (options.signal) {
-    options.signal.addEventListener("abort", () => controller.abort(), { once: true });
-  }
-
-  try {
-    const response = await fetch(new URL(`api/${path}`, window.location.href), {
-      ...options,
-      headers: {
-        Authorization: `Bearer ${token}`,
-        ...options.headers,
-      },
-      signal: controller.signal,
-      cache: "no-store",
-      credentials: "omit",
-      redirect: "error",
-    });
-
-    if (response.status === 401) {
-      onUnauthorized?.();
-      throw new AuthError(dict.tokenRejected);
-    }
-
-    if (!response.ok) {
-      const body = (await response.json().catch(() => null)) as { error?: string } | null;
-      throw new Error(body?.error || `Request failed (${response.status}).`);
-    }
-
-    return response.status === 204 ? (null as T) : ((await response.json()) as T);
-  } catch (error) {
-    if (error instanceof AuthError) throw error;
-    if (error instanceof DOMException && error.name === "AbortError") {
-      throw new Error(dict.timeoutError);
-    }
-    if (error instanceof TypeError) {
-      throw new Error(dict.networkError);
-    }
-    throw error;
-  } finally {
-    window.clearTimeout(timeout);
-  }
+  return sharedApiFetch<T>(
+    path,
+    token,
+    {
+      tokenRejected: dict.tokenRejected,
+      timeoutError: dict.timeoutError,
+      networkError: dict.networkError,
+    },
+    options,
+    onUnauthorized
+  );
 }
 
 export function fetchServerBans(
   token: string,
   lang: Lang,
-  params: { page: number; pageSize: number; search: string; kind: BanKindFilter },
+  params: { page: number; pageSize: number; search: string; kind: BanKindFilter; node: string },
   onUnauthorized?: () => void
 ) {
   const query = new URLSearchParams({
@@ -73,7 +43,18 @@ export function fetchServerBans(
     search: params.search,
     kind: params.kind,
   });
+  if (params.node) {
+    query.set("node", params.node);
+  }
   return apiFetch<BanListResponse>(`bans?${query}`, token, lang, {}, onUnauthorized);
+}
+
+export function fetchConnectedNodes(
+  token: string,
+  lang: Lang,
+  onUnauthorized?: () => void
+) {
+  return apiFetch<ConnectedNodesResponse>("nodes", token, lang, {}, onUnauthorized);
 }
 
 export function createServerBan(
@@ -110,11 +91,21 @@ export function removeServerBan(
   );
 }
 
-export async function copyText(text: string): Promise<boolean> {
-  try {
-    await navigator.clipboard.writeText(text);
-    return true;
-  } catch {
-    return false;
-  }
+export function batchRemoveServerBans(
+  token: string,
+  lang: Lang,
+  ips: string[],
+  onUnauthorized?: () => void
+) {
+  return apiFetch<BatchRemoveBansResponse>(
+    "bans/batch-remove",
+    token,
+    lang,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ips }),
+    },
+    onUnauthorized
+  );
 }

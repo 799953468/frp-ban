@@ -71,6 +71,7 @@ try
     // -------------------------------------------------------------------------
     // Services
     // -------------------------------------------------------------------------
+    builder.Services.AddSingleton<ConnectedNodeRegistry>();
     builder.Services.AddSingleton<BanService>();
     builder.Services.AddSingleton<IBanService>(sp => sp.GetRequiredService<BanService>());
     // Hosted services start in registration order, before Kestrel: load bans, then accept TLS clients.

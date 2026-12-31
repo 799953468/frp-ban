@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json.Serialization;
 using System.Threading.Channels;
 using Serilog.Core;
 using Serilog.Events;
@@ -16,7 +17,8 @@ public sealed record ClientLogEntry(
     string? RuleName = null,
     string[]? MatchedIps = null,
     bool BanTriggered = false,
-    string? Detail = null);
+    string? Detail = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string[]? RuleNames = null);
 
 /// <summary>Snapshot query result from <see cref="LiveLogBuffer"/>.</summary>
 public sealed record LiveLogQueryResult(
@@ -130,7 +132,8 @@ public sealed class LiveLogBuffer
         string line,
         string[]? matchedIps = null,
         bool banTriggered = false,
-        string? detail = null)
+        string? detail = null,
+        string[]? sharedRuleNames = null)
     {
         var level = banTriggered ? "Ban" : matchedIps is { Length: > 0 } ? "Match" : "Line";
         var entry = new ClientLogEntry(
@@ -143,7 +146,8 @@ public sealed class LiveLogBuffer
             RuleName: ruleName,
             MatchedIps: matchedIps is { Length: > 0 } ? matchedIps : null,
             BanTriggered: banTriggered,
-            Detail: Truncate(detail, MaxDetailLength));
+            Detail: Truncate(detail, MaxDetailLength),
+            RuleNames: sharedRuleNames is { Length: > 1 } ? sharedRuleNames : null);
         Publish(entry, _sourceLogs);
         return entry;
     }
@@ -326,7 +330,8 @@ public sealed class LiveLogBuffer
         }
 
         if (!string.IsNullOrEmpty(rule) &&
-            !string.Equals(entry.RuleName, rule, StringComparison.Ordinal))
+            !string.Equals(entry.RuleName, rule, StringComparison.Ordinal) &&
+            !(entry.RuleNames?.Contains(rule, StringComparer.Ordinal) ?? false))
         {
             return false;
         }
@@ -355,6 +360,7 @@ public sealed class LiveLogBuffer
             var match = entry.Message.Contains(search, StringComparison.OrdinalIgnoreCase) ||
                         entry.Source.Contains(search, StringComparison.OrdinalIgnoreCase) ||
                         (entry.RuleName?.Contains(search, StringComparison.OrdinalIgnoreCase) ?? false) ||
+                        (entry.RuleNames?.Any(r => r.Contains(search, StringComparison.OrdinalIgnoreCase)) ?? false) ||
                         (entry.Detail?.Contains(search, StringComparison.OrdinalIgnoreCase) ?? false) ||
                         (entry.MatchedIps?.Any(ip => ip.Contains(search, StringComparison.OrdinalIgnoreCase)) ?? false);
             if (!match)

@@ -1,19 +1,16 @@
+import { apiFetch as sharedApiFetch, AuthError, copyText } from "@frp-ban/shared";
 import type {
   ClientBanListResponse,
   ClientLogEntry,
   ClientRuleListResponse,
+  ClientRuleReloadResponse,
   ClientStatusResponse,
   RuleTestRequest,
   RuleTestResult,
 } from "../types/api";
 import { getDict, type Lang } from "./i18n";
 
-export class AuthError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "AuthError";
-  }
-}
+export { AuthError, copyText };
 
 export const SAMPLE_SSH_YAML = `rules:
   - name: "SSH Brute Force (Test)"
@@ -60,7 +57,7 @@ export const SAMPLE_SSH_LINES = [
 export const SAMPLE_JSON_LINE =
   '{"timestamp":"2026-12-31T10:00:00Z","status":401,"client":{"ip":"203.0.113.77"}}';
 
-export async function apiFetch<T>(
+export function apiFetch<T>(
   path: string,
   token: string,
   lang: Lang,
@@ -68,49 +65,17 @@ export async function apiFetch<T>(
   onUnauthorized?: () => void
 ): Promise<T> {
   const dict = getDict(lang);
-  const controller = new AbortController();
-  const timeout = window.setTimeout(() => controller.abort(), 15_000);
-
-  if (options.signal) {
-    options.signal.addEventListener("abort", () => controller.abort(), { once: true });
-  }
-
-  try {
-    const response = await fetch(new URL(`api/${path}`, window.location.href), {
-      ...options,
-      headers: {
-        Authorization: `Bearer ${token}`,
-        ...options.headers,
-      },
-      signal: controller.signal,
-      cache: "no-store",
-      credentials: "omit",
-      redirect: "error",
-    });
-
-    if (response.status === 401) {
-      onUnauthorized?.();
-      throw new AuthError(dict.tokenRejected);
-    }
-
-    if (!response.ok) {
-      const body = (await response.json().catch(() => null)) as { error?: string } | null;
-      throw new Error(body?.error || `Request failed (${response.status}).`);
-    }
-
-    return response.status === 204 ? (null as T) : ((await response.json()) as T);
-  } catch (error) {
-    if (error instanceof AuthError) throw error;
-    if (error instanceof DOMException && error.name === "AbortError") {
-      throw new Error(dict.timeoutError);
-    }
-    if (error instanceof TypeError) {
-      throw new Error(dict.networkError);
-    }
-    throw error;
-  } finally {
-    window.clearTimeout(timeout);
-  }
+  return sharedApiFetch<T>(
+    path,
+    token,
+    {
+      tokenRejected: dict.tokenRejected,
+      timeoutError: dict.timeoutError,
+      networkError: dict.networkError,
+    },
+    options,
+    onUnauthorized
+  );
 }
 
 export function fetchStatus(token: string, lang: Lang, onUnauthorized?: () => void) {
@@ -135,6 +100,29 @@ export function fetchBans(
 
 export function fetchRules(token: string, lang: Lang, onUnauthorized?: () => void) {
   return apiFetch<ClientRuleListResponse>("rules", token, lang, {}, onUnauthorized);
+}
+
+export async function postReloadRules(token: string, lang: Lang, onUnauthorized?: () => void): Promise<ClientRuleReloadResponse> {
+  const dict = getDict(lang);
+  const response = await fetch(new URL("api/rules/reload", window.location.href), {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
+    cache: "no-store",
+    credentials: "omit",
+    redirect: "error",
+  });
+  if (response.status === 401) {
+    onUnauthorized?.();
+    throw new AuthError(dict.tokenRejected);
+  }
+  const body = (await response.json().catch(() => null)) as ClientRuleReloadResponse | { error?: string } | null;
+  if (body && "success" in body) {
+    return body;
+  }
+  if (!response.ok) {
+    throw new Error((body as { error?: string } | null)?.error || `Reload failed (${response.status}).`);
+  }
+  throw new Error("Unexpected reload response.");
 }
 
 export function postRuleTest(
@@ -278,11 +266,3 @@ export function startLogStream(
   };
 }
 
-export async function copyText(text: string): Promise<boolean> {
-  try {
-    await navigator.clipboard.writeText(text);
-    return true;
-  } catch {
-    return false;
-  }
-}

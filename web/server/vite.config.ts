@@ -21,6 +21,7 @@ export default defineConfig({
     assetsDir: "",
     cssCodeSplit: false,
     sourcemap: false,
+    chunkSizeWarningLimit: 900,
     rollupOptions: {
       output: {
         inlineDynamicImports: true,

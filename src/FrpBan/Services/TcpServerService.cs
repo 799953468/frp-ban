@@ -19,6 +19,7 @@ public sealed class TcpServerService : IHostedService, IDisposable, IAsyncDispos
     private readonly ILogger<TcpServerService> _logger;
     private readonly PluginSettings _settings;
     private readonly IBanService _banService;
+    private readonly ConnectedNodeRegistry? _nodeRegistry;
     private readonly SemaphoreSlim _connectionSlots;
     private readonly IpRateLimiter _connectionLimiter;
     private readonly IpRateLimiter _messageLimiter;
@@ -39,11 +40,12 @@ public sealed class TcpServerService : IHostedService, IDisposable, IAsyncDispos
 
     /// <summary>Creates a server using the configured connection and message limits.</summary>
     public TcpServerService(ILogger<TcpServerService> logger, IOptions<PluginSettings> settings,
-        IBanService banService)
+        IBanService banService, ConnectedNodeRegistry? nodeRegistry = null)
     {
         _logger = logger;
         _settings = settings.Value;
         _banService = banService;
+        _nodeRegistry = nodeRegistry;
         var tls = _settings.Tls ?? new TlsSettings();
         _connectionSlots = new SemaphoreSlim(tls.MaxConcurrentConnections);
         _connectionLimiter = new IpRateLimiter(tls.MaxConnectionsPerMinute);
@@ -130,6 +132,7 @@ public sealed class TcpServerService : IHostedService, IDisposable, IAsyncDispos
 
     private async Task HandleClientAsync(TcpClient client, string address, CancellationToken cancellationToken)
     {
+        string? sessionId = null;
         using (client)
         {
             try
@@ -158,6 +161,11 @@ public sealed class TcpServerService : IHostedService, IDisposable, IAsyncDispos
                 }
                 if (!_messageLimiter.TryAcquire(address))
                     return;
+
+                var nodeName = ProtocolConstants.NormalizeNodeName(hello.NodeName) ?? address;
+                sessionId = _nodeRegistry?.Register(nodeName, address);
+                _logger.LogInformation("Authenticated TLS client node {NodeName} from {Address}", nodeName, address);
+
                 // TLS authenticates the server. Do not echo a reusable credential back to the peer.
                 await WriteAsync(stream, new HelloMessage(ProtocolConstants.Version, ProtocolConstants.ServerClientType, ""),
                     cancellationToken);
@@ -174,12 +182,21 @@ public sealed class TcpServerService : IHostedService, IDisposable, IAsyncDispos
                         await WriteAsync(stream, new ErrorMessage("Message rate limit exceeded"), cancellationToken);
                         break;
                     }
-                    var response = message switch
+                    Message response;
+                    switch (message)
                     {
-                        PingMessage ping => new PongMessage(ping.SequenceNumber) as Message,
-                        BanRequestMessage ban => await HandleBanRequestAsync(ban).ConfigureAwait(false),
-                        _ => new ErrorMessage("Unexpected message type"),
-                    };
+                        case PingMessage ping:
+                            if (sessionId is not null) _nodeRegistry?.RecordActivity(sessionId);
+                            response = new PongMessage(ping.SequenceNumber);
+                            break;
+                        case BanRequestMessage ban:
+                            if (sessionId is not null) _nodeRegistry?.RecordBanSubmitted(sessionId);
+                            response = await HandleBanRequestAsync(ban, nodeName).ConfigureAwait(false);
+                            break;
+                        default:
+                            response = new ErrorMessage("Unexpected message type");
+                            break;
+                    }
                     await WriteAsync(stream, response, cancellationToken).ConfigureAwait(false);
                     if (response is ErrorMessage)
                         break;
@@ -198,6 +215,11 @@ public sealed class TcpServerService : IHostedService, IDisposable, IAsyncDispos
             }
             finally
             {
+                if (sessionId is not null)
+                {
+                    _nodeRegistry?.Unregister(sessionId);
+                }
+
                 _connectionSlots.Release();
             }
         }
@@ -214,13 +236,13 @@ public sealed class TcpServerService : IHostedService, IDisposable, IAsyncDispos
         catch (FormatException) { return false; }
     }
 
-    private async Task<Message> HandleBanRequestAsync(BanRequestMessage request)
+    private async Task<Message> HandleBanRequestAsync(BanRequestMessage request, string sourceNode)
     {
         var reason = string.IsNullOrWhiteSpace(request.Reason) ? "client request" : request.Reason;
         BanStatus status;
         try
         {
-            status = await _banService.BanAsync(request.Ip, reason, request.DurationSeconds).ConfigureAwait(false);
+            status = await _banService.BanAsync(request.Ip, reason, request.DurationSeconds, sourceNode).ConfigureAwait(false);
         }
         catch (IOException ex)
         {

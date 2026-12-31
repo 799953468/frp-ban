@@ -1,13 +1,16 @@
+using System.Text.Json.Serialization;
+
 namespace FrpBan.Models;
 
 /// <summary>
-/// Represents a single banned IP address with optional expiry.
+/// Represents a single banned IP address with optional expiry and originating node attribution.
 /// </summary>
 public sealed record BanEntry(
     string Ip,
     string Reason,
     DateTimeOffset BannedAt,
-    DateTimeOffset? ExpiresAt
+    DateTimeOffset? ExpiresAt,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? SourceNode = null
 )
 {
     /// <summary>

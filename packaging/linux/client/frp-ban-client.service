@@ -9,6 +9,7 @@ User=frp-ban-client
 Group=frp-ban-client
 WorkingDirectory=/etc/frp-ban-client
 ExecStart=/opt/frp-ban-client/FrpBan.Client
+ExecReload=/bin/kill -HUP $MAINPID
 EnvironmentFile=-/etc/frp-ban-client/env
 Restart=on-failure
 RestartSec=5

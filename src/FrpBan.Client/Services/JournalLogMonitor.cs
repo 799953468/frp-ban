@@ -30,6 +30,17 @@ public sealed class JournalLogMonitor : LogMonitor
     {
     }
 
+    public JournalLogMonitor(
+        ILogger logger,
+        IReadOnlyList<CompiledRule> rules,
+        RuleMatchEngine matchEngine,
+        Func<IReadOnlyList<BanMatch>, Task> onMatches,
+        LiveLogBuffer? logBuffer = null,
+        ClientStateRegistry? stateRegistry = null)
+        : base(logger, rules, matchEngine, onMatches, logBuffer, stateRegistry)
+    {
+    }
+
     /// <inheritdoc/>
     public override async Task StartAsync(CancellationToken cancellationToken)
     {

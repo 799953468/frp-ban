@@ -24,6 +24,12 @@ public sealed class ClientSettings : IValidatableObject
     public string Token { get; set; } = string.Empty;
 
     /// <summary>
+    /// Optional human-readable identifier for this client node sent in HELLO for server-side attribution.
+    /// Defaults to the host's machine name when omitted.
+    /// </summary>
+    public string? NodeName { get; set; }
+
+    /// <summary>
     /// TLS/HTTPS configuration for client-side certificate validation and authentication.
     /// </summary>
     public ClientTlsSettings Tls { get; set; } = new();
@@ -72,6 +78,15 @@ public sealed class ClientSettings : IValidatableObject
         if (string.IsNullOrWhiteSpace(Token) || Token.Length < 32 || Token.StartsWith("CHANGE_ME", StringComparison.OrdinalIgnoreCase))
         {
             yield return new ValidationResult("Token must be a non-placeholder secret of at least 32 characters.");
+        }
+
+        if (!string.IsNullOrWhiteSpace(NodeName) &&
+            (NodeName.Trim().Length > FrpBan.Protocol.ProtocolConstants.MaxNodeNameLength ||
+             NodeName.Trim().Any(char.IsControl)))
+        {
+            yield return new ValidationResult(
+                $"NodeName must be at most {FrpBan.Protocol.ProtocolConstants.MaxNodeNameLength} characters and contain no control characters.",
+                [nameof(NodeName)]);
         }
 
         if (Tls is null)

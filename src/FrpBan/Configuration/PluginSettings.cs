@@ -48,6 +48,10 @@ public sealed class PluginSettings : IValidatableObject
     [Range(1, 1000000)]
     public int MaxBanEntries { get; set; } = 100000;
 
+    /// <summary>Number of incremental WAL mutations appended before compacting back into bans.json.</summary>
+    [Range(1, 100000)]
+    public int WalCompactionThreshold { get; set; } = 256;
+
     /// <summary>Optional browser management UI and its separate authentication settings.</summary>
     public WebUiSettings WebUi { get; set; } = new();
 
@@ -83,6 +87,11 @@ public sealed class PluginSettings : IValidatableObject
         if (MaxBanEntries is < 1 or > 1000000)
         {
             yield return new ValidationResult("MaxBanEntries must be between 1 and 1000000.");
+        }
+
+        if (WalCompactionThreshold is < 1 or > 100000)
+        {
+            yield return new ValidationResult("WalCompactionThreshold must be between 1 and 100000.");
         }
 
         foreach (var result in IpNetworkList.Validate(AllowedPluginAddresses, nameof(AllowedPluginAddresses)))

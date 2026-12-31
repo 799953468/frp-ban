@@ -1,0 +1,10 @@
+{
+  "name": "frp-ban-web-workspace",
+  "private": true,
+  "scripts": {
+    "build": "pnpm --filter frp-ban-client-ui build && pnpm --filter frp-ban-server-ui build",
+    "build:client": "pnpm --filter frp-ban-client-ui build",
+    "build:server": "pnpm --filter frp-ban-server-ui build",
+    "typecheck": "pnpm -r typecheck"
+  }
+}

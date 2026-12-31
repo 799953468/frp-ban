@@ -68,7 +68,10 @@ function entryMatchesSource(entry: ClientLogEntry, sourceId: string): boolean {
   if (sourceId === "view:all") return true;
   if (sourceId === "view:client") return entry.stream === "client";
   if (sourceId === "view:source") return entry.stream === "source";
-  if (sourceId.startsWith("rule:")) return entry.ruleName === sourceId.slice(5);
+  if (sourceId.startsWith("rule:")) {
+    const target = sourceId.slice(5);
+    return entry.ruleName === target || Boolean(entry.ruleNames?.includes(target));
+  }
   return true;
 }
 
@@ -290,13 +293,19 @@ export function LiveLogsView({
         clientCount++;
       } else {
         sourceCount++;
-        if (entry.ruleName) {
-          seenRules.add(entry.ruleName);
-          counts.set(entry.ruleName, (counts.get(entry.ruleName) || 0) + 1);
-          if (entry.banTriggered) {
-            bans.set(entry.ruleName, (bans.get(entry.ruleName) || 0) + 1);
-            sourceBans++;
-          }
+        const attributed =
+          entry.ruleNames && entry.ruleNames.length > 0
+            ? entry.ruleNames
+            : entry.ruleName
+              ? [entry.ruleName]
+              : [];
+        for (const rName of attributed) {
+          seenRules.add(rName);
+          counts.set(rName, (counts.get(rName) || 0) + 1);
+        }
+        if (entry.banTriggered && entry.ruleName) {
+          bans.set(entry.ruleName, (bans.get(entry.ruleName) || 0) + 1);
+          sourceBans++;
         }
       }
       if (entry.banTriggered) totalBans++;

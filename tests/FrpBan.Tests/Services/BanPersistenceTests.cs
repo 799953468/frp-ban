@@ -21,12 +21,13 @@ public class BanPersistenceTests : IDisposable
         }
     }
 
-    private BanService Create(int capacity = 100000)
+    private BanService Create(int capacity = 100000, int walCompactionThreshold = 256)
     {
         return new BanService(Options.Create(new PluginSettings
         {
             BanFilePath = BanFile,
             MaxBanEntries = capacity,
+            WalCompactionThreshold = walCompactionThreshold,
         }), NullLogger<BanService>.Instance);
     }
 
@@ -141,8 +142,6 @@ public class BanPersistenceTests : IDisposable
             {
                 await service.BanAsync($"198.51.{i / 256}.{i % 256}", $"test-{i}", 0);
             });
-            var entries = JsonSerializer.Deserialize<List<BanEntry>>(await File.ReadAllTextAsync(BanFile))!;
-            Assert.Equal(500, entries.Count);
             await using (var restored = Create())
             {
                 restored.Load();
@@ -151,6 +150,77 @@ public class BanPersistenceTests : IDisposable
 
             Assert.Empty(Directory.GetFiles(_directory, "*.tmp"));
         }
+
+        // After clean disposal, WAL is compacted into bans.json.
+        var compacted = JsonSerializer.Deserialize<List<BanEntry>>(await File.ReadAllTextAsync(BanFile))!;
+        Assert.Equal(500, compacted.Count);
+        Assert.False(File.Exists(BanFile + ".wal"));
+    }
+
+    [Fact]
+    public async Task WalAppendsWithoutRewritingSnapshot_ReplaysAfterCrashAndCompactsAtThreshold()
+    {
+        await using (var service = Create(walCompactionThreshold: 4))
+        {
+            // First ban creates bans.json snapshot.
+            await service.BanAsync("198.51.100.1", "initial", 0, "node-a");
+            var snapshotBefore = await File.ReadAllTextAsync(BanFile);
+            Assert.False(File.Exists(service.WalFilePath));
+
+            // Subsequent bans append to WAL without rewriting bans.json.
+            await service.BanAsync("198.51.100.2", "wal-1", 3600, "node-b");
+            await service.BanAsync("198.51.100.3", "wal-2", 3600, "node-b");
+            Assert.True(File.Exists(service.WalFilePath));
+            Assert.Equal(snapshotBefore, await File.ReadAllTextAsync(BanFile));
+
+            // Crash recovery (without disposing original service) replays snapshot + WAL.
+            await using (var crashedRecovery = Create(walCompactionThreshold: 4))
+            {
+                crashedRecovery.Load();
+                Assert.Equal(3, crashedRecovery.GetActiveBans().Count);
+                Assert.Equal("node-b", crashedRecovery.GetActiveBans().Single(b => b.Ip == "198.51.100.2").SourceNode);
+            }
+
+            // Reaching threshold compacts back into bans.json and removes WAL.
+            await service.BanAsync("198.51.100.4", "wal-3", 3600, "node-a");
+            await service.BanAsync("198.51.100.5", "wal-4", 3600, "node-a");
+            Assert.False(File.Exists(service.WalFilePath));
+            var compacted = JsonSerializer.Deserialize<List<BanEntry>>(await File.ReadAllTextAsync(BanFile))!;
+            Assert.Equal(5, compacted.Count);
+        }
+    }
+
+    [Fact]
+    public async Task WalTornTrailingLine_IsSafelyIgnoredOnRecovery()
+    {
+        await using (var service = Create(walCompactionThreshold: 100))
+        {
+            await service.BanAsync("198.51.100.1", "snap", 0);
+            await service.BanAsync("198.51.100.2", "complete-wal", 0);
+            await File.AppendAllTextAsync(service.WalFilePath, "{\"op\":\"ban\",\"entry\":{\"Ip\":\"198.51.100.3\"");
+
+            await using var restored = Create(walCompactionThreshold: 100);
+            restored.Load();
+            Assert.True(restored.IsBanned("198.51.100.1"));
+            Assert.True(restored.IsBanned("198.51.100.2"));
+            Assert.False(restored.IsBanned("198.51.100.3"));
+        }
+    }
+
+    [Fact]
+    public async Task UnbanBatchAsync_RemovesMultipleEntriesInOnePersistedBatch()
+    {
+        await using var service = Create(walCompactionThreshold: 100);
+        await service.BanAsync("198.51.100.1", "r1", 0);
+        await service.BanAsync("198.51.100.2", "r2", 0);
+        await service.BanAsync("198.51.100.3", "r3", 0);
+
+        var removed = await service.UnbanBatchAsync(["198.51.100.1", "198.51.100.3", "198.51.100.99"]);
+        Assert.Equal(2, removed);
+
+        await using var restored = Create();
+        restored.Load();
+        Assert.Equal("198.51.100.2", Assert.Single(restored.GetActiveBans()).Ip);
     }
 
     [Fact]

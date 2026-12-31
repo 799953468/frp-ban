@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AddBanModal } from "./components/AddBanModal";
 import { BanManagementView } from "./components/BanManagementView";
+import { BatchRemoveDialog } from "./components/BatchRemoveDialog";
 import { LoginView } from "./components/LoginView";
 import { RemoveBanDialog } from "./components/RemoveBanDialog";
 import { TopBar } from "./components/TopBar";
 import {
   AuthError,
+  batchRemoveServerBans,
   createServerBan,
+  fetchConnectedNodes,
   fetchServerBans,
   removeServerBan,
 } from "./lib/api";
@@ -19,7 +22,13 @@ import {
   saveTheme,
   type ThemeMode,
 } from "./lib/prefs";
-import type { BanEntry, BanKindFilter, BanListResponse, CreateBanRequest } from "./types/api";
+import type {
+  BanEntry,
+  BanKindFilter,
+  BanListResponse,
+  ConnectedNodeSnapshot,
+  CreateBanRequest,
+} from "./types/api";
 
 export function App() {
   const [lang, setLang] = useState<Lang>(loadLang);
@@ -30,6 +39,7 @@ export function App() {
   const [loginError, setLoginError] = useState("");
 
   const [data, setData] = useState<BanListResponse | null>(null);
+  const [connectedNodes, setConnectedNodes] = useState<ConnectedNodeSnapshot[]>([]);
   const [loading, setLoading] = useState(false);
   const [listError, setListError] = useState("");
   const [feedback, setFeedback] = useState("");
@@ -39,8 +49,15 @@ export function App() {
   const [pageSize, setPageSize] = useState(25);
   const [search, setSearch] = useState("");
   const [kind, setKind] = useState<BanKindFilter>("all");
+  const [nodeFilter, setNodeFilter] = useState("");
 
-  // Modals
+  // Multi-select state for batch unban
+  const [selectedIps, setSelectedIps] = useState<Set<string>>(() => new Set());
+  const [batchOpen, setBatchOpen] = useState(false);
+  const [batchRemoving, setBatchRemoving] = useState(false);
+  const [batchError, setBatchError] = useState("");
+
+  // Single add / remove modals
   const [addOpen, setAddOpen] = useState(false);
   const [addSubmitting, setAddSubmitting] = useState(false);
   const [addError, setAddError] = useState("");
@@ -70,6 +87,7 @@ export function App() {
     setToken("");
     setLoginError(message);
     setData(null);
+    setConnectedNodes([]);
     setListError("");
     setFeedback("");
     setUpdatedAt("");
@@ -77,9 +95,13 @@ export function App() {
     setAddError("");
     setRemoveTarget(null);
     setRemoveError("");
+    setSelectedIps(new Set());
+    setBatchOpen(false);
+    setBatchError("");
     setPage(1);
     setSearch("");
     setKind("all");
+    setNodeFilter("");
   }, []);
 
   const handleUnauthorized = useCallback(() => {
@@ -92,10 +114,24 @@ export function App() {
     return () => window.removeEventListener("pagehide", onHide);
   }, [handleLock]);
 
+  const loadNodes = useCallback(
+    async (authToken: string) => {
+      try {
+        const res = await fetchConnectedNodes(authToken, langRef.current, handleUnauthorized);
+        if (tokenRef.current === authToken) {
+          setConnectedNodes(res.items);
+        }
+      } catch {
+        // transient node poll error ignored
+      }
+    },
+    [handleUnauthorized]
+  );
+
   const loadBans = useCallback(
     async (
       authToken: string,
-      opts: { page: number; pageSize: number; search: string; kind: BanKindFilter }
+      opts: { page: number; pageSize: number; search: string; kind: BanKindFilter; node: string }
     ) => {
       setLoading(true);
       setListError("");
@@ -126,6 +162,7 @@ export function App() {
         pageSize,
         search: "",
         kind: "all",
+        node: "",
       });
       tokenRef.current = submittedToken;
       setToken(submittedToken);
@@ -133,7 +170,10 @@ export function App() {
       setPage(res.page);
       setSearch("");
       setKind("all");
+      setNodeFilter("");
+      setSelectedIps(new Set());
       setUpdatedAt(formatClock24(Date.now()));
+      void loadNodes(submittedToken);
     } catch (err) {
       setLoginError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -143,11 +183,18 @@ export function App() {
 
   useEffect(() => {
     if (!token) return;
+    void loadNodes(token);
+    const timer = window.setInterval(() => void loadNodes(token), 15_000);
+    return () => window.clearInterval(timer);
+  }, [token, loadNodes]);
+
+  useEffect(() => {
+    if (!token) return;
     const timer = window.setTimeout(() => {
-      void loadBans(token, { page, pageSize, search: search.trim(), kind });
+      void loadBans(token, { page, pageSize, search: search.trim(), kind, node: nodeFilter });
     }, 180);
     return () => window.clearTimeout(timer);
-  }, [token, page, pageSize, search, kind, loadBans]);
+  }, [token, page, pageSize, search, kind, nodeFilter, loadBans]);
 
   const handleCreateBan = async (payload: CreateBanRequest): Promise<boolean> => {
     setAddSubmitting(true);
@@ -156,7 +203,7 @@ export function App() {
       await createServerBan(tokenRef.current, langRef.current, payload, handleUnauthorized);
       setFeedback(getDict(langRef.current).banAddedToast(payload.ip));
       setPage(1);
-      await loadBans(tokenRef.current, { page: 1, pageSize, search: search.trim(), kind });
+      await loadBans(tokenRef.current, { page: 1, pageSize, search: search.trim(), kind, node: nodeFilter });
       return true;
     } catch (err) {
       if (!(err instanceof AuthError)) {
@@ -174,8 +221,14 @@ export function App() {
     try {
       await removeServerBan(tokenRef.current, langRef.current, ip, handleUnauthorized);
       setRemoveTarget(null);
+      setSelectedIps((prev) => {
+        if (!prev.has(ip)) return prev;
+        const next = new Set(prev);
+        next.delete(ip);
+        return next;
+      });
       setFeedback(getDict(langRef.current).banRemovedToast(ip));
-      await loadBans(tokenRef.current, { page, pageSize, search: search.trim(), kind });
+      await loadBans(tokenRef.current, { page, pageSize, search: search.trim(), kind, node: nodeFilter });
     } catch (err) {
       if (!(err instanceof AuthError)) {
         setRemoveError(err instanceof Error ? err.message : String(err));
@@ -185,11 +238,32 @@ export function App() {
     }
   };
 
+  const handleConfirmBatchRemove = async () => {
+    const ips = Array.from(selectedIps);
+    if (ips.length === 0) return;
+    setBatchRemoving(true);
+    setBatchError("");
+    try {
+      const res = await batchRemoveServerBans(tokenRef.current, langRef.current, ips, handleUnauthorized);
+      setBatchOpen(false);
+      setSelectedIps(new Set());
+      setFeedback(getDict(langRef.current).batchRemovedToast(res.removedCount));
+      await loadBans(tokenRef.current, { page, pageSize, search: search.trim(), kind, node: nodeFilter });
+    } catch (err) {
+      if (!(err instanceof AuthError)) {
+        setBatchError(err instanceof Error ? err.message : String(err));
+      }
+    } finally {
+      setBatchRemoving(false);
+    }
+  };
+
   return (
     <div className="flex min-h-dvh flex-col bg-background text-foreground">
       <TopBar
         authenticated={Boolean(token)}
         activeCount={data?.activeCount ?? 0}
+        onlineNodesCount={connectedNodes.length}
         lang={lang}
         onToggleLang={() => setLang((cur) => (cur === "zh" ? "en" : "zh"))}
         theme={theme}
@@ -208,13 +282,16 @@ export function App() {
           <BanManagementView
             lang={lang}
             data={data}
+            connectedNodes={connectedNodes}
             loading={loading}
             error={listError}
             feedback={feedback}
             updatedAt={updatedAt}
             search={search}
             kind={kind}
+            nodeFilter={nodeFilter}
             pageSize={pageSize}
+            selectedIps={selectedIps}
             onDismissFeedback={() => setFeedback("")}
             onSearchChange={(val) => {
               setSearch(val);
@@ -224,6 +301,10 @@ export function App() {
               setKind(val);
               setPage(1);
             }}
+            onNodeFilterChange={(val) => {
+              setNodeFilter(val);
+              setPage(1);
+            }}
             onPageSizeChange={(sz) => {
               setPageSize(sz);
               setPage(1);
@@ -231,10 +312,14 @@ export function App() {
             onClearFilters={() => {
               setSearch("");
               setKind("all");
+              setNodeFilter("");
               setPage(1);
             }}
             onPageChange={setPage}
-            onRefresh={() => void loadBans(token, { page, pageSize, search: search.trim(), kind })}
+            onRefresh={() => {
+              void loadNodes(token);
+              void loadBans(token, { page, pageSize, search: search.trim(), kind, node: nodeFilter });
+            }}
             onOpenAddBan={() => {
               setAddError("");
               setAddOpen(true);
@@ -242,6 +327,12 @@ export function App() {
             onRequestRemove={(entry) => {
               setRemoveError("");
               setRemoveTarget(entry);
+            }}
+            onReplaceSelection={(next) => setSelectedIps(next)}
+            onClearSelection={() => setSelectedIps(new Set())}
+            onRequestBatchRemove={() => {
+              setBatchError("");
+              setBatchOpen(true);
             }}
           />
         )}
@@ -264,6 +355,16 @@ export function App() {
         error={removeError}
         onClose={() => setRemoveTarget(null)}
         onConfirm={handleConfirmRemove}
+      />
+
+      <BatchRemoveDialog
+        lang={lang}
+        ips={Array.from(selectedIps)}
+        isOpen={batchOpen}
+        removing={batchRemoving}
+        error={batchError}
+        onClose={() => setBatchOpen(false)}
+        onConfirm={handleConfirmBatchRemove}
       />
     </div>
   );

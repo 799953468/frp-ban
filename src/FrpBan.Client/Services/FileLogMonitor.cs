@@ -6,13 +6,25 @@ using Microsoft.Extensions.Logging;
 namespace FrpBan.Client.Services;
 
 /// <summary>Processes coalesced file notifications in one worker, retaining partial UTF-8 lines.</summary>
-public sealed class FileLogMonitor(
-    ILogger logger, CompiledRule rule, RuleMatchEngine matchEngine,
-    Func<IReadOnlyList<BanMatch>, Task> onMatches,
-    LiveLogBuffer? logBuffer = null,
-    ClientStateRegistry? stateRegistry = null)
-    : LogMonitor(logger, rule, matchEngine, onMatches, logBuffer, stateRegistry)
+public sealed class FileLogMonitor : LogMonitor
 {
+    public FileLogMonitor(
+        ILogger logger, CompiledRule rule, RuleMatchEngine matchEngine,
+        Func<IReadOnlyList<BanMatch>, Task> onMatches,
+        LiveLogBuffer? logBuffer = null,
+        ClientStateRegistry? stateRegistry = null)
+        : base(logger, rule, matchEngine, onMatches, logBuffer, stateRegistry)
+    {
+    }
+
+    public FileLogMonitor(
+        ILogger logger, IReadOnlyList<CompiledRule> rules, RuleMatchEngine matchEngine,
+        Func<IReadOnlyList<BanMatch>, Task> onMatches,
+        LiveLogBuffer? logBuffer = null,
+        ClientStateRegistry? stateRegistry = null)
+        : base(logger, rules, matchEngine, onMatches, logBuffer, stateRegistry)
+    {
+    }
     private readonly Channel<byte> _notifications = Channel.CreateBounded<byte>(new BoundedChannelOptions(1)
     {
         SingleReader = true,

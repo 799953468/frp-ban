@@ -100,10 +100,73 @@ public sealed class ManagementEndpointTests
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);
             Assert.Equal(mediaType, response.Content.Headers.ContentType!.MediaType);
             Assert.Contains(expected, await response.Content.ReadAsStringAsync());
-            Assert.True(response.Headers.CacheControl!.NoStore);
+            Assert.True(response.Headers.CacheControl!.NoCache);
+            Assert.NotNull(response.Headers.ETag);
+            Assert.Contains("Accept-Encoding", response.Headers.Vary);
             Assert.Contains("frame-ancestors 'none'", response.Headers.GetValues("Content-Security-Policy").Single());
             Assert.Equal("nosniff", response.Headers.GetValues("X-Content-Type-Options").Single());
+
+            // Conditional ETag request returns 304 Not Modified with empty payload.
+            using var conditional = new HttpRequestMessage(HttpMethod.Get, path);
+            conditional.Headers.TryAddWithoutValidation("If-None-Match", response.Headers.ETag.Tag);
+            using var notModified = await server.Client.SendAsync(conditional);
+            Assert.Equal(HttpStatusCode.NotModified, notModified.StatusCode);
+
+            // Brotli precompression negotiates cleanly on large assets.
+            using var brRequest = new HttpRequestMessage(HttpMethod.Get, path);
+            brRequest.Headers.TryAddWithoutValidation("Accept-Encoding", "gzip, br");
+            using var brResponse = await server.Client.SendAsync(brRequest);
+            Assert.Equal(HttpStatusCode.OK, brResponse.StatusCode);
+            Assert.Contains("br", brResponse.Content.Headers.ContentEncoding);
+            await using var brStream = new System.IO.Compression.BrotliStream(
+                await brResponse.Content.ReadAsStreamAsync(),
+                System.IO.Compression.CompressionMode.Decompress);
+            using var reader = new StreamReader(brStream, Encoding.UTF8);
+            Assert.Contains(expected, await reader.ReadToEndAsync());
         }
+    }
+
+    [Fact]
+    public async Task BatchRemoveAndNodeAttributionEndpoints_WorkEndToEnd()
+    {
+        await using var server = await TestServer.StartAsync();
+        var session = server.Nodes.Register("edge-tokyo-01", "203.0.113.10");
+        server.Nodes.RecordBanSubmitted(session);
+
+        await server.Bans.BanAsync("198.51.100.1", "sshd", 3600, "edge-tokyo-01");
+        await server.Bans.BanAsync("198.51.100.2", "nginx", 3600, "edge-frankfurt-02");
+        await server.Bans.BanAsync("198.51.100.3", "manual block", 0, sourceNode: null);
+
+        using var apiCheck = await server.Client.GetAsync("/admin/api/bans");
+        Assert.True(apiCheck.Headers.CacheControl!.NoStore);
+
+        var nodes = await server.Client.GetFromJsonAsync<ConnectedNodesResponse>("/admin/api/nodes");
+        Assert.NotNull(nodes);
+        Assert.Equal(1, nodes.Count);
+        Assert.Equal("edge-tokyo-01", Assert.Single(nodes.Items).NodeName);
+        Assert.Equal(1, nodes.Items[0].BansSubmitted);
+
+        var filteredNode = await server.Client.GetFromJsonAsync<BanListResponse>("/admin/api/bans?node=edge-tokyo-01");
+        Assert.NotNull(filteredNode);
+        Assert.Equal("198.51.100.1", Assert.Single(filteredNode.Items).Ip);
+        Assert.Equal("edge-tokyo-01", filteredNode.Items[0].SourceNode);
+        Assert.Contains("edge-tokyo-01", filteredNode.Nodes);
+        Assert.Contains("edge-frankfurt-02", filteredNode.Nodes);
+
+        var manualOnly = await server.Client.GetFromJsonAsync<BanListResponse>("/admin/api/bans?node=__manual__");
+        Assert.Equal("198.51.100.3", Assert.Single(manualOnly!.Items).Ip);
+
+        using var batch = await server.Client.PostAsJsonAsync("/admin/api/bans/batch-remove", new
+        {
+            ips = new[] { "198.51.100.1", "::ffff:198.51.100.2", "198.51.100.99" },
+        });
+        Assert.Equal(HttpStatusCode.OK, batch.StatusCode);
+        var batchBody = await batch.Content.ReadFromJsonAsync<BatchRemoveBansResponse>();
+        Assert.Equal(2, batchBody!.RemovedCount);
+        Assert.Equal(3, batchBody.RequestedCount);
+        Assert.False(server.Bans.IsBanned("198.51.100.1"));
+        Assert.False(server.Bans.IsBanned("198.51.100.2"));
+        Assert.True(server.Bans.IsBanned("198.51.100.3"));
     }
 
     [Fact]
@@ -407,12 +470,14 @@ public sealed class ManagementEndpointTests
         private readonly string _directory;
         public HttpClient Client { get; }
         public BanService Bans { get; }
+        public ConnectedNodeRegistry Nodes { get; }
         public PluginSettings Settings { get; }
 
-        private TestServer(WebApplication app, BanService bans, PluginSettings settings, string directory)
+        private TestServer(WebApplication app, BanService bans, ConnectedNodeRegistry nodes, PluginSettings settings, string directory)
         {
             _app = app;
             Bans = bans;
+            Nodes = nodes;
             Settings = settings;
             _directory = directory;
             var address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single();
@@ -441,7 +506,9 @@ public sealed class ManagementEndpointTests
                 options.Limits.MaxRequestBodySize = 65536;
             });
             var bans = new BanService(Options.Create(settings), NullLogger<BanService>.Instance);
+            var nodes = new ConnectedNodeRegistry();
             builder.Services.AddSingleton(Options.Create(settings));
+            builder.Services.AddSingleton(nodes);
             builder.Services.AddSingleton<IBanService>(bans);
             builder.Services.AddSingleton<PluginAddressFilter>();
             builder.Services.AddSingleton<PluginRequestHandler>();
@@ -451,7 +518,7 @@ public sealed class ManagementEndpointTests
                 app.MapPluginEndpoints();
                 app.MapManagementEndpoints();
                 await app.StartAsync();
-                var server = new TestServer(app, bans, settings, directory);
+                var server = new TestServer(app, bans, nodes, settings, directory);
                 if (authenticate)
                 {
                     server.Client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", ManagementToken);

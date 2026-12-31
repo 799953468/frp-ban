@@ -14,4 +14,32 @@ public static class ProtocolConstants
 
     /// <summary>Maximum ban reason length in characters, enforced by the server.</summary>
     public const int MaxReasonLength = 1024;
+
+    /// <summary>Maximum client node name length in characters.</summary>
+    public const int MaxNodeNameLength = 128;
+
+    /// <summary>Sanitizes an optional client node name, returning null when blank or containing control characters.</summary>
+    public static string? NormalizeNodeName(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return null;
+        }
+
+        var trimmed = value.Trim();
+        if (trimmed.Length > MaxNodeNameLength)
+        {
+            trimmed = trimmed[..MaxNodeNameLength];
+        }
+
+        foreach (var ch in trimmed)
+        {
+            if (char.IsControl(ch))
+            {
+                return null;
+            }
+        }
+
+        return trimmed;
+    }
 }

@@ -42,6 +42,7 @@ builder.Services.AddOptions<ClientSettings>().Bind(section).ValidateOnStart();
 builder.Services.AddSingleton(liveLogBuffer);
 builder.Services.AddSingleton<ClientBanTracker>();
 builder.Services.AddSingleton<ClientStateRegistry>();
+builder.Services.AddSingleton<RuleReloadCoordinator>();
 builder.Services.AddSingleton<RuleTestService>();
 builder.Services.AddSingleton<ClientConnectionService>();
 builder.Services.AddSingleton<BanDeliveryService>();

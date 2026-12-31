@@ -2,11 +2,15 @@ import {
   Alert,
   Button,
   Card,
+  Checkbox,
   Chip,
   CloseButton,
+  Dropdown,
+  Label,
   ListBox,
   SearchField,
   Select,
+  type Selection,
   Spinner,
   Table,
   Tooltip,
@@ -16,15 +20,18 @@ import {
   Check,
   Clock,
   Copy,
+  Download,
   Infinity as InfinityIcon,
   Plus,
+  Radio,
   RefreshCw,
+  Server,
   ShieldAlert,
   Timer,
   Trash2,
 } from "lucide-react";
 import { useState } from "react";
-import { copyText } from "../lib/api";
+import { copyText, downloadTextFile } from "../lib/api";
 import {
   formatDateTime24,
   formatDuration,
@@ -32,48 +39,69 @@ import {
   getDict,
   type Lang,
 } from "../lib/i18n";
-import type { BanEntry, BanKindFilter, BanListResponse } from "../types/api";
+import type { BanEntry, BanKindFilter, BanListResponse, ConnectedNodeSnapshot } from "../types/api";
 
 interface BanManagementViewProps {
   lang: Lang;
   data: BanListResponse | null;
+  connectedNodes: ConnectedNodeSnapshot[];
   loading: boolean;
   error: string;
   feedback: string;
   updatedAt: string;
   search: string;
   kind: BanKindFilter;
+  nodeFilter: string;
   pageSize: number;
+  selectedIps: Set<string>;
   onDismissFeedback: () => void;
   onSearchChange: (value: string) => void;
   onKindChange: (value: BanKindFilter) => void;
+  onNodeFilterChange: (value: string) => void;
   onPageSizeChange: (size: number) => void;
   onClearFilters: () => void;
   onPageChange: (page: number) => void;
   onRefresh: () => void;
   onOpenAddBan: () => void;
   onRequestRemove: (entry: BanEntry) => void;
+  onReplaceSelection: (next: Set<string>) => void;
+  onClearSelection: () => void;
+  onRequestBatchRemove: () => void;
+}
+
+function escapeCsvCell(value: string): string {
+  if (/[",\r\n]/.test(value)) {
+    return `"${value.replace(/"/g, '""')}"`;
+  }
+  return value;
 }
 
 export function BanManagementView({
   lang,
   data,
+  connectedNodes,
   loading,
   error,
   feedback,
   updatedAt,
   search,
   kind,
+  nodeFilter,
   pageSize,
+  selectedIps,
   onDismissFeedback,
   onSearchChange,
   onKindChange,
+  onNodeFilterChange,
   onPageSizeChange,
   onClearFilters,
   onPageChange,
   onRefresh,
   onOpenAddBan,
   onRequestRemove,
+  onReplaceSelection,
+  onClearSelection,
+  onRequestBatchRemove,
 }: BanManagementViewProps) {
   const t = getDict(lang);
   const [copiedIp, setCopiedIp] = useState<string | null>(null);
@@ -90,16 +118,45 @@ export function BanManagementView({
   const temporaryCount = Math.max(0, activeCount - permanentCount);
   const defaultSec = data?.defaultBanDurationSeconds ?? 3600;
   const items = data?.items ?? [];
+  const nodeOptions = data?.nodes ?? [];
   const total = data?.total ?? 0;
   const page = data?.page ?? 1;
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
   const first = total > 0 ? (page - 1) * pageSize + 1 : 0;
   const last = Math.min(page * pageSize, total);
-  const hasFilters = Boolean(search.trim() || kind !== "all");
+  const hasFilters = Boolean(search.trim() || kind !== "all" || nodeFilter);
   const showPagination = total > pageSize;
 
+  const pageIps = items.map((i) => i.ip);
+  const handleSelectionChange = (selection: Selection) => {
+    if (selection === "all") {
+      onReplaceSelection(new Set(pageIps));
+    } else {
+      onReplaceSelection(new Set(Array.from(selection, (k) => String(k))));
+    }
+  };
+
+  const handleExport = (format: "csv" | "json") => {
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+    if (format === "json") {
+      downloadTextFile(`frp-ban-bans-${stamp}.json`, JSON.stringify(items, null, 2) + "\n", "application/json;charset=utf-8");
+      return;
+    }
+    const header = ["ip", "sourceNode", "reason", "bannedAt", "expiresAt"].join(",");
+    const rows = items.map((e) =>
+      [
+        escapeCsvCell(e.ip),
+        escapeCsvCell(e.sourceNode || "manual"),
+        escapeCsvCell(e.reason),
+        escapeCsvCell(e.bannedAt),
+        escapeCsvCell(e.expiresAt || "permanent"),
+      ].join(",")
+    );
+    downloadTextFile(`frp-ban-bans-${stamp}.csv`, [header, ...rows].join("\n") + "\n", "text/csv;charset=utf-8");
+  };
+
   return (
-    <div className="mx-auto flex w-full max-w-[1400px] flex-col gap-5 px-4 py-5 sm:px-6">
+    <div className="mx-auto flex w-full max-w-[1440px] flex-col gap-5 px-4 py-5 sm:px-6">
       {/* Interactive Bento KPI Strip */}
       <section className="grid grid-cols-2 gap-3 lg:grid-cols-4" aria-label="Ban summary">
         <button
@@ -169,6 +226,48 @@ export function BanManagementView({
         </div>
       </section>
 
+      {/* Live Connected Client Nodes Telemetry Strip */}
+      {connectedNodes.length > 0 && (
+        <section className="flex flex-wrap items-center gap-2 rounded-2xl border border-border bg-surface px-4 py-2.5 shadow-xs">
+          <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-foreground">
+            <Radio className="size-3.5 text-emerald-500" />
+            <span>{t.onlineNodesTitle}</span>
+            <span className="font-mono text-muted">({connectedNodes.length})</span>
+          </span>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {connectedNodes.map((node) => {
+              const active = nodeFilter.toLowerCase() === node.nodeName.toLowerCase();
+              return (
+                <Tooltip key={node.sessionId} delay={250}>
+                  <Tooltip.Trigger>
+                    <button
+                      type="button"
+                      onClick={() => onNodeFilterChange(active ? "" : node.nodeName)}
+                      className={`inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-xs transition-colors ${
+                        active
+                          ? "border-accent bg-accent/15 font-semibold text-accent"
+                          : "border-border bg-background/60 text-foreground hover:bg-default"
+                      }`}
+                    >
+                      <span className="size-1.5 rounded-full bg-emerald-500" />
+                      <span className="font-mono font-medium">{node.nodeName}</span>
+                      <span className="font-mono text-[11px] text-muted">
+                        {t.nodeBansSubmitted(node.bansSubmitted)}
+                      </span>
+                    </button>
+                  </Tooltip.Trigger>
+                  <Tooltip.Content placement="bottom">
+                    <p className="font-mono text-xs">
+                      {node.remoteAddress} · {formatRelativeTime(node.lastSeenAt, lang)}
+                    </p>
+                  </Tooltip.Content>
+                </Tooltip>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
       {feedback && (
         <Alert status="success" className="text-xs">
           <Alert.Indicator />
@@ -194,7 +293,7 @@ export function BanManagementView({
           aria-label={t.searchPlaceholder}
           value={search}
           onChange={onSearchChange}
-          className="min-w-[240px] flex-1 max-w-md"
+          className="min-w-[220px] flex-1 max-w-md"
         >
           <SearchField.Group className="h-9 border border-border bg-surface shadow-none">
             <SearchField.SearchIcon />
@@ -206,7 +305,7 @@ export function BanManagementView({
         <Select
           aria-label={t.colType}
           value={kind}
-          onChange={(val) => onKindChange((String(val ?? "all") as BanKindFilter))}
+          onChange={(val) => onKindChange(String(val ?? "all") as BanKindFilter)}
           className="w-36"
         >
           <Select.Trigger className="h-9 border border-border bg-surface text-sm shadow-none">
@@ -215,18 +314,36 @@ export function BanManagementView({
           </Select.Trigger>
           <Select.Popover>
             <ListBox>
-              <ListBox.Item id="all" textValue={t.kindAll}>
-                {t.kindAll}
-                <ListBox.ItemIndicator />
-              </ListBox.Item>
-              <ListBox.Item id="temporary" textValue={t.kindTemporary}>
-                {t.kindTemporary}
-                <ListBox.ItemIndicator />
-              </ListBox.Item>
-              <ListBox.Item id="permanent" textValue={t.kindPermanent}>
-                {t.kindPermanent}
-                <ListBox.ItemIndicator />
-              </ListBox.Item>
+              <ListBox.Item id="all" textValue={t.kindAll}>{t.kindAll}<ListBox.ItemIndicator /></ListBox.Item>
+              <ListBox.Item id="temporary" textValue={t.kindTemporary}>{t.kindTemporary}<ListBox.ItemIndicator /></ListBox.Item>
+              <ListBox.Item id="permanent" textValue={t.kindPermanent}>{t.kindPermanent}<ListBox.ItemIndicator /></ListBox.Item>
+            </ListBox>
+          </Select.Popover>
+        </Select>
+
+        <Select
+          aria-label={t.colSourceNode}
+          value={nodeFilter || "__all__"}
+          onChange={(val) => {
+            const next = String(val ?? "__all__");
+            onNodeFilterChange(next === "__all__" ? "" : next);
+          }}
+          className="w-44"
+        >
+          <Select.Trigger className="h-9 border border-border bg-surface text-sm shadow-none">
+            <Select.Value />
+            <Select.Indicator />
+          </Select.Trigger>
+          <Select.Popover>
+            <ListBox>
+              <ListBox.Item id="__all__" textValue={t.nodeAll}>{t.nodeAll}<ListBox.ItemIndicator /></ListBox.Item>
+              <ListBox.Item id="__manual__" textValue={t.nodeManual}>{t.nodeManual}<ListBox.ItemIndicator /></ListBox.Item>
+              {nodeOptions.map((name) => (
+                <ListBox.Item key={name} id={name} textValue={name}>
+                  {name}
+                  <ListBox.ItemIndicator />
+                </ListBox.Item>
+              ))}
             </ListBox>
           </Select.Popover>
         </Select>
@@ -235,7 +352,7 @@ export function BanManagementView({
           aria-label="Page size"
           value={String(pageSize)}
           onChange={(val) => onPageSizeChange(Number.parseInt(String(val ?? "25"), 10) || 25)}
-          className="w-32"
+          className="w-28"
         >
           <Select.Trigger className="h-9 border border-border bg-surface text-sm shadow-none">
             <Select.Value />
@@ -259,8 +376,31 @@ export function BanManagementView({
           </Button>
         )}
 
-        <div className="ml-auto flex items-center gap-2.5">
-          {updatedAt && <span className="hidden text-xs tabular-nums text-muted md:inline">{t.updatedAt(updatedAt)}</span>}
+        <div className="ml-auto flex items-center gap-2">
+          {updatedAt && <span className="hidden text-xs tabular-nums text-muted xl:inline">{t.updatedAt(updatedAt)}</span>}
+
+          <Dropdown>
+            <Button
+              size="sm"
+              variant="tertiary"
+              isDisabled={items.length === 0}
+              className="h-9 gap-1.5 border border-border bg-surface px-3 text-xs font-medium"
+            >
+              <Download className="size-3.5" />
+              <span>{t.exportMenu}</span>
+            </Button>
+            <Dropdown.Popover>
+              <Dropdown.Menu onAction={(key) => handleExport(key === "json" ? "json" : "csv")}>
+                <Dropdown.Item id="csv" textValue={t.exportCsv}>
+                  <Label>{t.exportCsv}</Label>
+                </Dropdown.Item>
+                <Dropdown.Item id="json" textValue={t.exportJson}>
+                  <Label>{t.exportJson}</Label>
+                </Dropdown.Item>
+              </Dropdown.Menu>
+            </Dropdown.Popover>
+          </Dropdown>
+
           <Button
             size="sm"
             variant="tertiary"
@@ -273,6 +413,27 @@ export function BanManagementView({
           </Button>
         </div>
       </div>
+
+      {/* Contextual Multi-Select Bulk Action Bar */}
+      {selectedIps.size > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-accent/35 bg-accent/8 px-4 py-2.5">
+          <span className="text-xs font-semibold text-foreground">{t.selectedCount(selectedIps.size)}</span>
+          <div className="flex items-center gap-2">
+            <Button size="sm" variant="ghost" className="h-8 px-3 text-xs" onPress={onClearSelection}>
+              {t.clearSelection}
+            </Button>
+            <Button
+              size="sm"
+              variant="danger"
+              className="h-8 gap-1.5 px-3 text-xs font-semibold"
+              onPress={onRequestBatchRemove}
+            >
+              <Trash2 className="size-3.5" />
+              <span>{t.batchUnban}</span>
+            </Button>
+          </div>
+        </div>
+      )}
 
       {/* Active Bans Table */}
       <Card className="overflow-hidden border border-border p-0 shadow-xs">
@@ -301,9 +462,25 @@ export function BanManagementView({
         ) : (
           <Table>
             <Table.ScrollContainer>
-              <Table.Content aria-label={t.kpiActive} className="min-w-[780px]">
+              <Table.Content
+                aria-label={t.kpiActive}
+                className="min-w-[900px]"
+                selectionMode="multiple"
+                selectedKeys={selectedIps}
+                onSelectionChange={handleSelectionChange}
+              >
                 <Table.Header>
+                  <Table.Column className="w-10 pe-0">
+                    <Checkbox aria-label="Select all on page" slot="selection">
+                      <Checkbox.Content>
+                        <Checkbox.Control>
+                          <Checkbox.Indicator />
+                        </Checkbox.Control>
+                      </Checkbox.Content>
+                    </Checkbox>
+                  </Table.Column>
                   <Table.Column isRowHeader>{t.colIp}</Table.Column>
+                  <Table.Column>{t.colSourceNode}</Table.Column>
                   <Table.Column>{t.colReason}</Table.Column>
                   <Table.Column className="w-24">{t.colType}</Table.Column>
                   <Table.Column>{t.colBannedAt}</Table.Column>
@@ -315,10 +492,37 @@ export function BanManagementView({
                     const isPermanent = entry.expiresAt === null;
                     return (
                       <Table.Row key={entry.ip} id={entry.ip}>
+                        <Table.Cell className="align-middle pe-0">
+                          <Checkbox aria-label={`Select ${entry.ip}`} slot="selection" variant="secondary">
+                            <Checkbox.Content>
+                              <Checkbox.Control>
+                                <Checkbox.Indicator />
+                              </Checkbox.Control>
+                            </Checkbox.Content>
+                          </Checkbox>
+                        </Table.Cell>
+
                         <Table.Cell className="align-middle">
                           <span className="font-mono text-[13px] font-semibold text-foreground">
                             {entry.ip}
                           </span>
+                        </Table.Cell>
+
+                        <Table.Cell className="align-middle">
+                          {entry.sourceNode ? (
+                            <button
+                              type="button"
+                              onClick={() => onNodeFilterChange(nodeFilter === entry.sourceNode ? "" : entry.sourceNode!)}
+                              className="inline-flex h-6 items-center gap-1 rounded-full bg-accent/12 px-2 font-mono text-[11px] font-medium text-accent hover:bg-accent/20"
+                            >
+                              <Server className="size-3" />
+                              <span>{entry.sourceNode}</span>
+                            </button>
+                          ) : (
+                            <Chip size="sm" variant="soft" color="default" className="h-6 text-[11px]">
+                              {t.nodeManual}
+                            </Chip>
+                          )}
                         </Table.Cell>
 
                         <Table.Cell className="align-middle">
@@ -419,43 +623,19 @@ export function BanManagementView({
 
         {showPagination && (
           <div className="flex items-center gap-1.5">
-            <Button
-              size="sm"
-              variant="tertiary"
-              className="h-8 px-2.5 text-xs"
-              isDisabled={loading || page <= 1}
-              onPress={() => onPageChange(1)}
-            >
+            <Button size="sm" variant="tertiary" className="h-8 px-2.5 text-xs" isDisabled={loading || page <= 1} onPress={() => onPageChange(1)}>
               {t.firstPage}
             </Button>
-            <Button
-              size="sm"
-              variant="tertiary"
-              className="h-8 px-3 text-xs"
-              isDisabled={loading || page <= 1}
-              onPress={() => onPageChange(page - 1)}
-            >
+            <Button size="sm" variant="tertiary" className="h-8 px-3 text-xs" isDisabled={loading || page <= 1} onPress={() => onPageChange(page - 1)}>
               {t.prevPage}
             </Button>
             <span className="px-2 font-mono text-xs text-foreground">
               {page} / {totalPages}
             </span>
-            <Button
-              size="sm"
-              variant="tertiary"
-              className="h-8 px-3 text-xs"
-              isDisabled={loading || page >= totalPages}
-              onPress={() => onPageChange(page + 1)}
-            >
+            <Button size="sm" variant="tertiary" className="h-8 px-3 text-xs" isDisabled={loading || page >= totalPages} onPress={() => onPageChange(page + 1)}>
               {t.nextPage}
             </Button>
-            <Button
-              size="sm"
-              variant="tertiary"
-              className="h-8 px-2.5 text-xs"
-              isDisabled={loading || page >= totalPages}
-              onPress={() => onPageChange(totalPages)}
-            >
+            <Button size="sm" variant="tertiary" className="h-8 px-2.5 text-xs" isDisabled={loading || page >= totalPages} onPress={() => onPageChange(totalPages)}>
               {t.lastPage}
             </Button>
           </div>

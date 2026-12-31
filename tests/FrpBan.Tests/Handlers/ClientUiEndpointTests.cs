@@ -112,10 +112,54 @@ public sealed class ClientUiEndpointTests
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.Equal(mediaType, response.Content.Headers.ContentType!.MediaType);
         Assert.Contains(expected, await response.Content.ReadAsStringAsync());
-        Assert.True(response.Headers.CacheControl!.NoStore);
+        Assert.True(response.Headers.CacheControl!.NoCache);
+        Assert.NotNull(response.Headers.ETag);
+        Assert.Contains("Accept-Encoding", response.Headers.Vary);
         Assert.Contains("frame-ancestors 'none'", response.Headers.GetValues("Content-Security-Policy").Single());
         Assert.Equal("nosniff", response.Headers.GetValues("X-Content-Type-Options").Single());
         Assert.Equal("DENY", response.Headers.GetValues("X-Frame-Options").Single());
+
+        using var conditional = new HttpRequestMessage(HttpMethod.Get, path);
+        conditional.Headers.TryAddWithoutValidation("If-None-Match", response.Headers.ETag.Tag);
+        using var notModified = await server.Client.SendAsync(conditional);
+        Assert.Equal(HttpStatusCode.NotModified, notModified.StatusCode);
+
+        using var gzReq = new HttpRequestMessage(HttpMethod.Get, path);
+        gzReq.Headers.TryAddWithoutValidation("Accept-Encoding", "gzip");
+        using var gzResp = await server.Client.SendAsync(gzReq);
+        Assert.Equal(HttpStatusCode.OK, gzResp.StatusCode);
+        Assert.Contains("gzip", gzResp.Content.Headers.ContentEncoding);
+        await using var gzStream = new System.IO.Compression.GZipStream(
+            await gzResp.Content.ReadAsStreamAsync(),
+            System.IO.Compression.CompressionMode.Decompress);
+        using var reader = new StreamReader(gzStream, Encoding.UTF8);
+        Assert.Contains(expected, await reader.ReadToEndAsync());
+    }
+
+    [Fact]
+    public async Task ReloadRulesEndpoint_InvokesCoordinatorAndReportsSuccessOrFailure()
+    {
+        await using var server = await TestClientUiServer.StartAsync();
+
+        using var statusResp = await server.Client.GetAsync("/api/status");
+        Assert.True(statusResp.Headers.CacheControl!.NoStore);
+
+        using var reg1 = server.ReloadCoordinator.RegisterHandler(_ =>
+            Task.FromResult(new RuleReloadResult(true, 4, 5, 2, null, DateTimeOffset.UtcNow)));
+        using var okResp = await server.Client.PostAsync("/api/rules/reload", content: null);
+        Assert.Equal(HttpStatusCode.OK, okResp.StatusCode);
+        var okBody = await okResp.Content.ReadFromJsonAsync<ClientRuleReloadResponse>();
+        Assert.True(okBody!.Success);
+        Assert.Equal(4, okBody.EnabledCount);
+        Assert.Equal(2, okBody.MonitorCount);
+
+        using var reg2 = server.ReloadCoordinator.RegisterHandler(_ =>
+            Task.FromResult(new RuleReloadResult(false, 0, 0, 2, "Invalid YAML rule", DateTimeOffset.UtcNow)));
+        using var errResp = await server.Client.PostAsync("/api/rules/reload", content: null);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, errResp.StatusCode);
+        var errBody = await errResp.Content.ReadFromJsonAsync<ClientRuleReloadResponse>();
+        Assert.False(errBody!.Success);
+        Assert.Contains("Invalid YAML", errBody.Error);
     }
 
     [Fact]
@@ -383,19 +427,22 @@ public sealed class ClientUiEndpointTests
         public ClientBanTracker Tracker { get; }
         public ClientStateRegistry Registry { get; }
         public LiveLogBuffer Logs { get; }
+        public RuleReloadCoordinator ReloadCoordinator { get; }
 
         private TestClientUiServer(
             WebApplication app,
             ClientConnectionService connection,
             ClientBanTracker tracker,
             ClientStateRegistry registry,
-            LiveLogBuffer logs)
+            LiveLogBuffer logs,
+            RuleReloadCoordinator reloadCoordinator)
         {
             _app = app;
             _connection = connection;
             Tracker = tracker;
             Registry = registry;
             Logs = logs;
+            ReloadCoordinator = reloadCoordinator;
             var address = app.Services.GetRequiredService<IServer>().Features
                 .Get<IServerAddressesFeature>()!.Addresses.Single();
             Client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false })
@@ -461,6 +508,7 @@ public sealed class ClientUiEndpointTests
                 }),
             ]);
             var logs = new LiveLogBuffer();
+            var reloadCoordinator = new RuleReloadCoordinator();
             var connection = new ClientConnectionService(Options.Create(settings), NullLogger<ClientConnectionService>.Instance);
             var tester = new RuleTestService(registry);
 
@@ -469,6 +517,7 @@ public sealed class ClientUiEndpointTests
             builder.Services.AddSingleton(tracker);
             builder.Services.AddSingleton(registry);
             builder.Services.AddSingleton(logs);
+            builder.Services.AddSingleton(reloadCoordinator);
             builder.Services.AddSingleton(tester);
 
             var app = builder.Build();
@@ -476,7 +525,7 @@ public sealed class ClientUiEndpointTests
             {
                 app.MapClientUiEndpoints();
                 await app.StartAsync();
-                var server = new TestClientUiServer(app, connection, tracker, registry, logs);
+                var server = new TestClientUiServer(app, connection, tracker, registry, logs, reloadCoordinator);
                 if (authenticate)
                 {
                     server.Client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", UiToken);

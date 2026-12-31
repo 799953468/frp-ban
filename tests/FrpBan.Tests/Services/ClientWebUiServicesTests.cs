@@ -3,6 +3,7 @@ using FrpBan.Client.Matching;
 using FrpBan.Client.Services;
 using FrpBan.Protocol;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using Serilog;
 using Xunit;
 
@@ -308,5 +309,162 @@ public sealed class ClientWebUiServicesTests
 
         Assert.Null(tester.Execute(new RuleTestInput("yaml", null, true, "", ["line"]), out var err4));
         Assert.NotNull(err4);
+    }
+
+    [Fact]
+    public void PrecompressedAsset_NegotiatesBrotliGzipAndETagWithZeroQualityRejection()
+    {
+        var text = string.Join('\n', Enumerable.Repeat("body { color: #0f172a; font-family: system-ui; }", 80));
+        var asset = FrpBan.Protocol.Web.PrecompressedAsset.FromText(text, "text/css; charset=utf-8");
+
+        Assert.NotNull(asset.Brotli);
+        Assert.NotNull(asset.Gzip);
+        Assert.True(asset.Brotli!.Length < asset.Raw.Length);
+        Assert.True(asset.Gzip!.Length < asset.Raw.Length);
+
+        Assert.Equal("br", asset.SelectRepresentation("gzip, deflate, br").EncodingName);
+        Assert.Equal("gzip", asset.SelectRepresentation("br;q=0, gzip").EncodingName);
+        Assert.Null(asset.SelectRepresentation("br;q=0, gzip;q=0").EncodingName);
+
+        Assert.True(asset.MatchesIfNoneMatch(asset.ETag));
+        Assert.True(asset.MatchesIfNoneMatch($"W/{asset.ETag}"));
+        Assert.True(asset.MatchesIfNoneMatch($"\"other\", {asset.ETag}"));
+        Assert.False(asset.MatchesIfNoneMatch("\"different\""));
+    }
+
+    [Fact]
+    public async Task ClientWorker_HotReloadsRulesWithoutDroppingTrackerAndKeepsOldRulesOnError()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "frp-ban-hotreload-" + Guid.NewGuid().ToString("N"));
+        var rulesDir = Path.Combine(dir, "rules.d");
+        Directory.CreateDirectory(rulesDir);
+        var logFile = Path.Combine(dir, "service.log");
+        await File.WriteAllTextAsync(logFile, string.Empty);
+
+        var rulesYamlFile = Path.Combine(rulesDir, "01-test.yaml");
+        await File.WriteAllTextAsync(rulesYamlFile, $"""
+            rules:
+              - name: "rule-v1"
+                enabled: true
+                logSource:
+                  type: "file"
+                  path: "{logFile.Replace("\\", "/")}"
+                matching:
+                  - type: "regex"
+                    pattern: 'V1 (?<ip>\S+)'
+                action:
+                  type: "immediate"
+                  banDurationSeconds: 300
+                  reason: "v1"
+            """);
+
+        var settings = new ClientSettings
+        {
+            ServerAddress = "127.0.0.1",
+            ServerPort = 1,
+            Token = "hot-reload-test-token-with-at-least-32-chars",
+            RulesPath = rulesDir,
+            Reconnection = new ReconnectionSettings { InitialDelayMs = 60_000, MaxDelayMs = 60_000, MaxRetries = -1 },
+            WebUi = new ClientWebUiSettings { Enabled = true, Token = "hot-reload-ui-token-with-at-least-32-characters" },
+        };
+        var opts = Options.Create(settings);
+        var tracker = new ClientBanTracker();
+        var registry = new ClientStateRegistry();
+        var logBuffer = new LiveLogBuffer();
+        var coordinator = new RuleReloadCoordinator();
+        using var connection = new ClientConnectionService(opts, NullLogger<ClientConnectionService>.Instance);
+        var delivery = new BanDeliveryService(connection, opts, NullLogger<BanDeliveryService>.Instance, tracker);
+        var matchEngine = new RuleMatchEngine(NullLogger<RuleMatchEngine>.Instance);
+        var loader = new RulesLoader(NullLogger<RulesLoader>.Instance);
+        var lifetime = new Moq.Mock<Microsoft.Extensions.Hosting.IHostApplicationLifetime>();
+        using var worker = new ClientWorker(
+            opts, loader, matchEngine, connection, delivery, NullLoggerFactory.Instance,
+            lifetime.Object, NullLogger<ClientWorker>.Instance, registry, logBuffer, coordinator);
+
+        using var cts = new CancellationTokenSource();
+        await worker.StartAsync(cts.Token);
+
+        try
+        {
+            // Wait briefly for initial registration.
+            RuleReloadResult? firstProbe = null;
+            for (var i = 0; i < 30; i++)
+            {
+                if (registry.GetRules().Count == 1) break;
+                await Task.Delay(50);
+            }
+            Assert.Equal("rule-v1", Assert.Single(registry.GetRules()).Name);
+
+            // Replace with invalid rules (0 enabled) -> hot reload must reject and keep rule-v1 active.
+            await File.WriteAllTextAsync(rulesYamlFile, """
+                rules:
+                  - name: "disabled-only"
+                    enabled: false
+                    logSource:
+                      type: "file"
+                      path: "/tmp/ignored.log"
+                    matching:
+                      - type: "regex"
+                        pattern: 'X (?<ip>\S+)'
+                    action:
+                      type: "immediate"
+                      banDurationSeconds: 60
+                      reason: "x"
+                """);
+            firstProbe = await coordinator.ReloadAsync(cts.Token);
+            Assert.False(firstProbe.Success);
+            Assert.Equal("rule-v1", Assert.Single(registry.GetRules()).Name);
+
+            // Replace with 2 rules sharing the SAME log file -> hot reload swaps to 1 shared monitor + 2 rules.
+            await File.WriteAllTextAsync(rulesYamlFile, $"""
+                rules:
+                  - name: "rule-v2-a"
+                    enabled: true
+                    logSource:
+                      type: "file"
+                      path: "{logFile.Replace("\\", "/")}"
+                    matching:
+                      - type: "regex"
+                        pattern: 'V2A (?<ip>\S+)'
+                    action:
+                      type: "immediate"
+                      banDurationSeconds: 300
+                      reason: "v2a"
+                  - name: "rule-v2-b"
+                    enabled: true
+                    logSource:
+                      type: "file"
+                      path: "{logFile.Replace("\\", "/")}"
+                    matching:
+                      - type: "regex"
+                        pattern: 'V2B (?<ip>\S+)'
+                    action:
+                      type: "immediate"
+                      banDurationSeconds: 300
+                      reason: "v2b"
+                """);
+            var okReload = await coordinator.ReloadAsync(cts.Token);
+            Assert.True(okReload.Success);
+            Assert.Equal(2, okReload.EnabledCount);
+            Assert.Equal(1, okReload.MonitorCount);
+            Assert.Equal(1, registry.ActiveMonitorCount);
+            Assert.NotNull(registry.LastRulesReloadAt);
+
+            // Verify new rule-v2-b actually monitors the file and records into ClientBanTracker.
+            await File.AppendAllTextAsync(logFile, "V2B 198.51.100.88\n");
+            for (var i = 0; i < 40; i++)
+            {
+                if (tracker.GetSnapshot().Items.Any(item => item.Ip == "198.51.100.88")) break;
+                await Task.Delay(50);
+            }
+            var tracked = Assert.Single(tracker.GetSnapshot().Items, item => item.Ip == "198.51.100.88");
+            Assert.Equal("rule-v2-b", tracked.RuleName);
+        }
+        finally
+        {
+            await cts.CancelAsync();
+            await worker.StopAsync(CancellationToken.None);
+            Directory.Delete(dir, recursive: true);
+        }
     }
 }

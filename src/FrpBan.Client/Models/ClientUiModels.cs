@@ -59,7 +59,17 @@ internal sealed record ClientRuleDto(
 internal sealed record ClientRuleListResponse(
     ClientRuleDto[] Items,
     int EnabledCount,
-    int TotalCount);
+    int TotalCount,
+    int ActiveMonitorCount = 0,
+    DateTimeOffset? LastReloadAt = null);
+
+internal sealed record ClientRuleReloadResponse(
+    bool Success,
+    int EnabledCount,
+    int TotalCount,
+    int MonitorCount,
+    string? Error,
+    DateTimeOffset ReloadedAt);
 
 internal sealed record ClientLogListResponse(
     ClientLogEntry[] Items,
@@ -81,6 +91,7 @@ internal sealed record ClientRuleTestRequest(
 [JsonSerializable(typeof(ClientStatusResponse))]
 [JsonSerializable(typeof(ClientBanListResponse))]
 [JsonSerializable(typeof(ClientRuleListResponse))]
+[JsonSerializable(typeof(ClientRuleReloadResponse))]
 [JsonSerializable(typeof(ClientLogListResponse))]
 [JsonSerializable(typeof(ClientLogEntry))]
 [JsonSerializable(typeof(ClientLogStreamReady))]

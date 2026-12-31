@@ -1,0 +1,62 @@
+@source ".";
+
+@layer base {
+  :root {
+    --font-sans: "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Segoe UI", system-ui, -apple-system, sans-serif;
+    --font-mono: "JetBrains Mono", "Cascadia Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    --radius: 0.625rem;
+    --accent: oklch(0.56 0.17 248);
+    --accent-foreground: oklch(0.99 0 0);
+    --background: oklch(0.968 0.004 250);
+    --surface: oklch(1 0 0);
+    --surface-secondary: oklch(0.955 0.005 250);
+    --border: oklch(0.895 0.008 250);
+    --separator: oklch(0.92 0.006 250);
+  }
+
+  .dark,
+  [data-theme="dark"] {
+    --background: oklch(0.145 0.008 255);
+    --surface: oklch(0.185 0.01 255);
+    --surface-secondary: oklch(0.22 0.012 255);
+    --overlay: oklch(0.2 0.012 255);
+    --accent: oklch(0.68 0.16 245);
+    --accent-foreground: oklch(0.13 0.01 255);
+    --border: oklch(0.28 0.012 255);
+    --separator: oklch(0.25 0.012 255);
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  svg {
+    display: block;
+    flex-shrink: 0;
+  }
+
+  .font-mono {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+
+  table th,
+  table td {
+    vertical-align: middle;
+  }
+}
+
+.login-mesh {
+  background-image:
+    radial-gradient(600px circle at 18% 15%, color-mix(in oklch, var(--accent) 13%, transparent), transparent 65%),
+    radial-gradient(520px circle at 84% 80%, color-mix(in oklch, var(--success) 10%, transparent), transparent 65%);
+}

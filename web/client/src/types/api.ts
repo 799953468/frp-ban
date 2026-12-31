@@ -93,6 +93,17 @@ export interface ClientRuleListResponse {
   items: ClientRuleDto[];
   enabledCount: number;
   totalCount: number;
+  activeMonitorCount?: number;
+  lastReloadAt?: string | null;
+}
+
+export interface ClientRuleReloadResponse {
+  success: boolean;
+  enabledCount: number;
+  totalCount: number;
+  monitorCount: number;
+  error: string | null;
+  reloadedAt: string;
 }
 
 export interface ClientLogEntry {
@@ -103,6 +114,7 @@ export interface ClientLogEntry {
   source: string;
   message: string;
   ruleName?: string | null;
+  ruleNames?: string[] | null;
   matchedIps?: string[] | null;
   banTriggered?: boolean;
   detail?: string | null;

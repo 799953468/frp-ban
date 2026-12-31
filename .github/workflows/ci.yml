@@ -10,6 +10,28 @@ permissions:
   contents: read
 
 jobs:
+  web:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'pnpm'
+          cache-dependency-path: web/pnpm-lock.yaml
+      - name: Install web dependencies
+        working-directory: web
+        run: pnpm install --frozen-lockfile
+      - name: Typecheck and build client and server Web UIs
+        working-directory: web
+        run: pnpm build
+      - name: Verify embedded WebUi assets are up to date
+        run: |
+          git diff --exit-code -- src/FrpBan/WebUi src/FrpBan.Client/WebUi
+
   test:
     runs-on: ubuntu-24.04
     steps:

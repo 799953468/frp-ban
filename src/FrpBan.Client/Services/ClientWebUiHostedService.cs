@@ -22,7 +22,8 @@ public sealed class ClientWebUiHostedService(
     ClientStateRegistry stateRegistry,
     LiveLogBuffer logBuffer,
     RuleTestService ruleTester,
-    ILogger<ClientWebUiHostedService> logger) : IHostedService, IAsyncDisposable
+    ILogger<ClientWebUiHostedService> logger,
+    RuleReloadCoordinator? reloadCoordinator = null) : IHostedService, IAsyncDisposable
 {
     /// <summary>Maximum HTTP request body size (128 KiB, sized for dry-run rule testing payloads).</summary>
     public const long MaxRequestBodySize = 131_072;
@@ -53,6 +54,10 @@ public sealed class ClientWebUiHostedService(
         builder.Services.AddSingleton(stateRegistry);
         builder.Services.AddSingleton(logBuffer);
         builder.Services.AddSingleton(ruleTester);
+        if (reloadCoordinator is not null)
+        {
+            builder.Services.AddSingleton(reloadCoordinator);
+        }
 
         var app = builder.Build();
         app.MapClientUiEndpoints();

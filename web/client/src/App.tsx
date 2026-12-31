@@ -9,6 +9,7 @@ import {
   fetchBans,
   fetchRules,
   fetchStatus,
+  postReloadRules,
   postRuleTest,
   startLogStream,
 } from "./lib/api";
@@ -64,7 +65,10 @@ export function App() {
 
   // Rules view state
   const [rules, setRules] = useState<ClientRuleDto[]>([]);
+  const [activeMonitorCount, setActiveMonitorCount] = useState(0);
   const [rulesLoading, setRulesLoading] = useState(false);
+  const [reloadingRules, setReloadingRules] = useState(false);
+  const [reloadFeedback, setReloadFeedback] = useState("");
   const [rulesError, setRulesError] = useState("");
 
   // Live logs state
@@ -172,6 +176,7 @@ export function App() {
         setRules(res.items);
         setEnabledRules(res.enabledCount);
         setTotalRules(res.totalCount);
+        setActiveMonitorCount(res.activeMonitorCount ?? 0);
       } catch (err) {
         if (!(err instanceof AuthError)) {
           setRulesError(err instanceof Error ? err.message : String(err));
@@ -347,6 +352,31 @@ export function App() {
   const handleRunRuleTest = (payload: RuleTestRequest) =>
     postRuleTest(tokenRef.current, langRef.current, payload, handleUnauthorized);
 
+  const handleHotReloadRules = async () => {
+    if (!tokenRef.current || reloadingRules) return;
+    setReloadingRules(true);
+    setRulesError("");
+    setReloadFeedback("");
+    try {
+      const res = await postReloadRules(tokenRef.current, langRef.current, handleUnauthorized);
+      if (res.success) {
+        setReloadFeedback(
+          getDict(langRef.current).hotReloadSuccess(res.enabledCount, res.totalCount, res.monitorCount)
+        );
+        await loadRulesData(tokenRef.current);
+        await loadStatusData(tokenRef.current);
+      } else {
+        setRulesError(res.error || "Hot reload failed.");
+      }
+    } catch (err) {
+      if (!(err instanceof AuthError)) {
+        setRulesError(err instanceof Error ? err.message : String(err));
+      }
+    } finally {
+      setReloadingRules(false);
+    }
+  };
+
   return (
     <div className="flex min-h-dvh flex-col bg-background text-foreground">
       <TopBar
@@ -439,12 +469,17 @@ export function App() {
             rules={rules}
             enabledCount={enabledRules}
             totalCount={totalRules}
+            activeMonitorCount={activeMonitorCount}
             rulesLoading={rulesLoading}
+            reloadingRules={reloadingRules}
+            reloadFeedback={reloadFeedback}
             rulesError={rulesError}
             logs={logs}
             externalPrefill={jumpTesterPrefill}
             onConsumeExternalPrefill={() => setJumpTesterPrefill(null)}
+            onDismissReloadFeedback={() => setReloadFeedback("")}
             onRefreshRules={() => void loadRulesData(token)}
+            onHotReloadRules={() => void handleHotReloadRules()}
             onRunTest={handleRunRuleTest}
           />
         )}

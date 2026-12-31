@@ -31,6 +31,7 @@ public sealed class ClientConnectionService : IDisposable
     private readonly SemaphoreSlim _exchanges = new(1, 1);
     private readonly object _state = new();
     private readonly string _tokenHash;
+    private readonly string? _nodeName;
     private SslStream? _sslStream;
     private TcpClient? _tcpClient;
     private volatile bool _isConnected;
@@ -51,6 +52,8 @@ public sealed class ClientConnectionService : IDisposable
         _logger = logger;
         _currentDelayMs = _settings.Reconnection.InitialDelayMs;
         _tokenHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(_settings.Token)));
+        _nodeName = ProtocolConstants.NormalizeNodeName(_settings.NodeName)
+                    ?? ProtocolConstants.NormalizeNodeName(Environment.MachineName);
     }
 
     /// <summary>Indicates whether the HELLO exchange completed successfully.</summary>
@@ -102,7 +105,7 @@ public sealed class ClientConnectionService : IDisposable
                 ClientCertificates = certificates,
                 EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
             }, timeout.Token).ConfigureAwait(false);
-            await stream.WriteAsync(new HelloMessage(ProtocolConstants.Version, ProtocolConstants.ClientClientType, _tokenHash)
+            await stream.WriteAsync(new HelloMessage(ProtocolConstants.Version, ProtocolConstants.ClientClientType, _tokenHash, _nodeName)
                     .Serialize(), timeout.Token)
                 .ConfigureAwait(false);
             var reply = await MessageTransport.ReadAsync(stream, timeout.Token).ConfigureAwait(false);
