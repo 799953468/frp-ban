@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 文档与配置说明 / Documentation & Setup
+    url: https://github.com/799953468/frp-ban#readme
+    about: 提交问题前请先查阅 README 安装与配置说明 / Check the README before opening an issue
+  - name: 下载最新版本 / Releases
+    url: https://github.com/799953468/frp-ban/releases
+    about: 请确认问题在最新版本中仍可复现 / Verify if the issue still reproduces on the latest release
+  - name: 安全漏洞私密报告 / Security Advisories
+    url: https://github.com/799953468/frp-ban/security/advisories/new
+    about: 涉及鉴权绕过、TLS、ReDoS 或敏感信息泄露请私密提交 / Report security vulnerabilities privately

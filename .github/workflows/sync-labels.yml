@@ -1,0 +1,53 @@
+name: Sync Labels
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - '.github/labels.json'
+      - '.github/scripts/sync_labels.py'
+      - '.github/workflows/sync-labels.yml'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Preview changes without modifying repository labels
+        type: boolean
+        required: false
+        default: false
+      prune:
+        description: Delete labels not defined in .github/labels.json
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: sync-labels
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Sync repository labels
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Sync labels from .github/labels.json
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          INPUT_PRUNE: ${{ inputs.prune }}
+        run: |
+          set -euo pipefail
+          ARGS=(--labels-file .github/labels.json)
+          if [ "${INPUT_DRY_RUN:-false}" = "true" ]; then
+            ARGS+=(--dry-run)
+          fi
+          if [ "${INPUT_PRUNE:-false}" = "true" ]; then
+            ARGS+=(--prune)
+          fi
+          python3 .github/scripts/sync_labels.py "${ARGS[@]}"

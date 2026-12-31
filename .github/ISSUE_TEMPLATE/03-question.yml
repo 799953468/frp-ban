@@ -1,0 +1,27 @@
+name: "使用咨询 / Question"
+description: "部署配置、规则编写、TLS 证书或权限排查疑问 / Ask a setup, rule-authoring, TLS, or troubleshooting question"
+labels: ["question", "needs-triage"]
+body:
+  - type: input
+    id: environment
+    attributes:
+      label: "环境与版本信息 / Environment"
+      placeholder: "frp-ban 版本 / 操作系统 / frps 版本"
+    validations:
+      required: true
+
+  - type: textarea
+    id: question
+    attributes:
+      label: "咨询内容 / Question"
+      description: "请清楚描述你遇到的疑问、脱敏配置片段以及已经尝试过的排查步骤 / Describe your question, redacted config, and what you have already tried."
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: faq_checked
+    attributes:
+      label: "确认项 / Checklist"
+      options:
+        - label: "已阅读 README 部署说明并确认未粘贴真实 Token 或私钥 / Read the README and confirmed no real tokens or private keys are included"
+          required: true

@@ -1,0 +1,78 @@
+name: Issue & PR Bot
+
+# Automated triage, labeling, PR checks, CI status reporting, and maintainer slash commands.
+#
+# Fork-PR security model:
+# - Uses `pull_request_target` so external fork PRs can receive labels, summary comments,
+#   and reviewer assignments using GITHUB_TOKEN.
+# - ALWAYS checks out ONLY the trusted default branch (never PR head SHA) and never executes
+#   any code from the pull request.
+# - Reads untrusted titles/bodies/comments solely from $GITHUB_EVENT_PATH inside Python,
+#   never interpolating untrusted event fields into shell commands.
+
+on:
+  issues:
+    types: [opened, edited, reopened]
+  pull_request_target:
+    types: [opened, edited, reopened, synchronize, ready_for_review]
+  issue_comment:
+    types: [created]
+  workflow_run:
+    workflows: ['CI']
+    types: [completed]
+
+permissions: {}
+
+concurrency:
+  group: issue-pr-bot-${{ github.event.issue.number || github.event.pull_request.number || github.event.workflow_run.head_sha }}
+  cancel-in-progress: false
+
+jobs:
+  triage:
+    name: Issue & PR Triage Bot
+    if: >-
+      github.event_name != 'workflow_run' ||
+      github.event.workflow_run.event == 'pull_request'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+      actions: read
+    steps:
+      - name: Checkout trusted default branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: |
+            .github/scripts/repo_bot.py
+          sparse-checkout-cone-mode: false
+
+      - name: Run frp-ban repo bot
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_EVENT_PATH: ${{ github.event_path }}
+        run: python3 .github/scripts/repo_bot.py
+
+  pr-title-check:
+    name: PR Title Check (Conventional Commits)
+    if: github.event_name == 'pull_request_target'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout trusted default branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: |
+            .github/scripts/repo_bot.py
+          sparse-checkout-cone-mode: false
+
+      - name: Validate PR title
+        env:
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_EVENT_PATH: ${{ github.event_path }}
+        run: python3 .github/scripts/repo_bot.py --check-pr-title

@@ -1,0 +1,31 @@
+changelog:
+  exclude:
+    labels:
+      - duplicate
+      - invalid
+      - wontfix
+  categories:
+    - title: "🔒 安全加固与修复 / Security"
+      labels:
+        - security
+    - title: "✨ 新功能与体验增强 / Features & Enhancements"
+      labels:
+        - enhancement
+    - title: "🐛 问题修复 / Bug Fixes"
+      labels:
+        - bug
+    - title: "🖥️ 控制台界面 / Web UI"
+      labels:
+        - area/webui
+    - title: "📦 打包与系统集成 / Packaging"
+      labels:
+        - area/packaging
+    - title: "📚 文档 / Documentation"
+      labels:
+        - documentation
+    - title: "🔧 构建与工程维护 / Build & Maintenance"
+      labels:
+        - area/ci-build
+    - title: "🧩 其他变更 / Other Changes"
+      labels:
+        - "*"

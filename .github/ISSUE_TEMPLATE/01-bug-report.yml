@@ -1,0 +1,71 @@
+name: "Bug 反馈 / Bug Report"
+description: "报告服务端、客户端、规则匹配、TLS 同步或 Web UI 异常 / Report a bug, matching issue, crash, or sync problem"
+labels: ["bug", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！请尽量填写完整版本、系统环境与**脱敏后**的配置及日志，以便快速定位问题。
+        Thanks for reporting! Complete version, environment details, and **redacted** logs/config help us diagnose issues much faster.
+
+  - type: input
+    id: frpban_version
+    attributes:
+      label: "frp-ban 版本 / frp-ban Version"
+      placeholder: "例如 / e.g. v2.2.0 (Server + Client)"
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: "操作系统与部署环境 / OS & Deployment Environment"
+      placeholder: "例如 / e.g. Debian 12 (.deb, systemd) + frps 0.61 / CachyOS linux-x64 / Docker / Windows"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: affected_area
+    attributes:
+      label: "涉及模块 / Affected Area"
+      options:
+        - "服务端核心 / frps 插件与 WAL 持久化 (Server)"
+        - "客户端监听 / 投递 / 持久化与热重载 (Client)"
+        - "TLS 协议 / 证书与同步通信 (Protocol)"
+        - "服务端或客户端 Web UI (Web UI)"
+        - "YAML 规则解析与匹配引擎 (Rules)"
+        - "安装包 / systemd / OpenRC 与发布脚本 (Packaging)"
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: "问题描述与复现步骤 / Description & Steps to Reproduce"
+      description: "请说明预期行为、实际现象以及稳定复现的步骤 / Describe expected vs actual behavior and steps to reproduce."
+      placeholder: |
+        1. ...
+        2. ...
+        实际现象 / Actual:
+        预期行为 / Expected:
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: "日志与相关配置（请务必脱敏 Token/私钥）/ Logs & Redacted Config"
+      description: "请贴出 `journalctl -u frp-ban` / `journalctl -u frp-ban-client` 日志、相关规则 YAML 或脱敏配置。严禁贴出真实 `Token`、`WebUi.Token` 或证书私钥！"
+      render: text
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: "提交前确认 / Pre-submission Checklist"
+      options:
+        - label: "已脱敏所有 Token、密码、私钥及敏感 IP / Redacted all tokens, passwords, private keys, and sensitive IPs"
+          required: true
+        - label: "已搜索现有 Issues，确认不是重复问题 / Searched existing issues and confirmed this is not a duplicate"
+          required: true

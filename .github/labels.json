@@ -1,0 +1,132 @@
+[
+  {
+    "name": "bug",
+    "color": "d73a4a",
+    "description": "Something isn't working / 功能异常、规则未命中或崩溃"
+  },
+  {
+    "name": "enhancement",
+    "color": "a2eeef",
+    "description": "New feature or request / 新功能或体验改进"
+  },
+  {
+    "name": "security",
+    "color": "b60205",
+    "description": "Security hardening, auth, TLS, or vulnerability fix / 安全加固与漏洞修复"
+  },
+  {
+    "name": "documentation",
+    "color": "0075ca",
+    "description": "Improvements or additions to documentation / 文档完善"
+  },
+  {
+    "name": "question",
+    "color": "d876e3",
+    "description": "Usage question or troubleshooting / 使用咨询或排查"
+  },
+  {
+    "name": "needs-triage",
+    "color": "ededed",
+    "description": "Awaiting maintainer review and triage / 待维护者分诊"
+  },
+  {
+    "name": "needs-more-info",
+    "color": "fbca04",
+    "description": "Missing logs, environment info, or reproduction steps / 缺少日志或环境信息"
+  },
+  {
+    "name": "stale",
+    "color": "cccccc",
+    "description": "No recent activity / 长期无响应"
+  },
+  {
+    "name": "pinned",
+    "color": "0e8a16",
+    "description": "Exempt from stale auto-close / 长期跟踪，免于自动关闭"
+  },
+  {
+    "name": "duplicate",
+    "color": "cfd3d7",
+    "description": "This issue or pull request already exists / 重复提交"
+  },
+  {
+    "name": "invalid",
+    "color": "e4e669",
+    "description": "This doesn't seem right / 无效反馈"
+  },
+  {
+    "name": "wontfix",
+    "color": "ffffff",
+    "description": "This will not be worked on / 暂不计划支持或修复"
+  },
+  {
+    "name": "help wanted",
+    "color": "008672",
+    "description": "Extra attention or community PR welcome / 欢迎社区贡献"
+  },
+  {
+    "name": "good first issue",
+    "color": "7057ff",
+    "description": "Good for newcomers / 适合新手参与"
+  },
+  {
+    "name": "area/server",
+    "color": "1d76db",
+    "description": "frps HTTP plugin, BanService/WAL, TLS server, admin API / 服务端核心"
+  },
+  {
+    "name": "area/client",
+    "color": "0052cc",
+    "description": "Client worker, log monitors, delivery, persistence & hot reload / 客户端"
+  },
+  {
+    "name": "area/protocol",
+    "color": "5319e7",
+    "description": "TLS binary protocol, framing, auth, certs & IP utilities / 协议与安全基础"
+  },
+  {
+    "name": "area/webui",
+    "color": "2cbe4e",
+    "description": "Embedded Client & Server Web UIs (React / HeroUI / Tailwind) / 控制台界面"
+  },
+  {
+    "name": "area/rules",
+    "color": "d93f0b",
+    "description": "YAML rule schema, regex/JSON matching engine & dry-run tester / 规则引擎"
+  },
+  {
+    "name": "area/packaging",
+    "color": "006b75",
+    "description": "Linux deb/rpm/arch/apk packages, systemd/OpenRC & release scripts / 打包"
+  },
+  {
+    "name": "area/ci-build",
+    "color": "bfd4f2",
+    "description": "GitHub Actions workflows, bots, tests & build config / 构建与工作流"
+  },
+  {
+    "name": "size/XS",
+    "color": "3cbf00",
+    "description": "Pull request with fewer than 20 changed lines"
+  },
+  {
+    "name": "size/S",
+    "color": "5d9801",
+    "description": "Pull request with 20-99 changed lines"
+  },
+  {
+    "name": "size/M",
+    "color": "7f7203",
+    "description": "Pull request with 100-399 changed lines"
+  },
+  {
+    "name": "size/L",
+    "color": "a14c05",
+    "description": "Pull request with 400-999 changed lines"
+  },
+  {
+    "name": "size/XL",
+    "color": "c32607",
+    "description": "Pull request with 1000+ changed lines"
+  }
+]

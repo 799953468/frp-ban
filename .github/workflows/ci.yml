@@ -44,6 +44,8 @@ jobs:
         run: dotnet test FrpBan.slnx -c Release --verbosity normal
       - name: Test release packaging
         run: python3 -m unittest discover -s scripts/tests -v
+      - name: Test GitHub bot and label scripts
+        run: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s .github/scripts -p "test_*.py" -v
       - name: Publish server
         run: dotnet publish src/FrpBan/FrpBan.csproj -c Release -r linux-x64 -p:PublishProfile=SelfContained -o publish/server
       - name: Publish client
