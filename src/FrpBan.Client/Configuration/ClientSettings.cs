@@ -49,6 +49,13 @@ public sealed class ClientSettings : IValidatableObject
     /// </summary>
     public string? AppLogPath { get; set; }
 
+    /// <summary>
+    /// Optional path for persisting tracked client bans across restarts.
+    /// Null defaults to a sibling <c>ban-history.json</c> next to <see cref="AppLogPath"/> when set;
+    /// an empty string disables disk persistence.
+    /// </summary>
+    public string? BanHistoryPath { get; set; }
+
     /// <summary>Deadline for TCP, TLS and HELLO together.</summary>
     public int ConnectionTimeoutSeconds { get; set; } = 15;
 
@@ -60,6 +67,25 @@ public sealed class ClientSettings : IValidatableObject
 
     /// <summary>Optional embedded Web UI for viewing bans, streaming live logs, and testing rules.</summary>
     public ClientWebUiSettings WebUi { get; set; } = new();
+
+    /// <summary>Resolves the effective local ban-history JSON path, or null when persistence is disabled.</summary>
+    public string? ResolveBanHistoryPath()
+    {
+        if (BanHistoryPath is not null)
+        {
+            return string.IsNullOrWhiteSpace(BanHistoryPath) ? null : BanHistoryPath.Trim();
+        }
+
+        if (string.IsNullOrWhiteSpace(AppLogPath))
+        {
+            return null;
+        }
+
+        var directory = Path.GetDirectoryName(Path.GetFullPath(AppLogPath));
+        return string.IsNullOrWhiteSpace(directory)
+            ? "ban-history.json"
+            : Path.Combine(directory, "ban-history.json");
+    }
 
     /// <inheritdoc/>
     public IEnumerable<ValidationResult> Validate(ValidationContext validationContext)

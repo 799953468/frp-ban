@@ -25,7 +25,8 @@ public sealed class ClientWorker(
     ILogger<ClientWorker> logger,
     ClientStateRegistry? stateRegistry = null,
     LiveLogBuffer? logBuffer = null,
-    RuleReloadCoordinator? reloadCoordinator = null) : BackgroundService
+    RuleReloadCoordinator? reloadCoordinator = null,
+    BanSyncCoordinator? banSyncCoordinator = null) : BackgroundService
 {
     private readonly ClientSettings _settings = settings.Value;
     private readonly object _monitorLock = new();
@@ -265,10 +266,30 @@ public sealed class ClientWorker(
         while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (!connection.IsConnected && !await connection.ConnectAsync(cancellationToken).ConfigureAwait(false))
+            var wasConnected = connection.IsConnected;
+            if (!wasConnected)
             {
-                await WaitBeforeRetryAsync(cancellationToken).ConfigureAwait(false);
-                continue;
+                if (!await connection.ConnectAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    await WaitBeforeRetryAsync(cancellationToken).ConfigureAwait(false);
+                    continue;
+                }
+
+                if (banSyncCoordinator is not null && connection.ServerSupportsBanSync)
+                {
+                    try
+                    {
+                        await banSyncCoordinator.SyncAsync(includeAllNodes: false, cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    {
+                        throw;
+                    }
+                    catch (Exception ex)
+                    {
+                        logger.LogWarning(ex, "Automatic ban sync after connect failed");
+                    }
+                }
             }
 
             await Task.Delay(_settings.Reconnection.HealthCheckIntervalMs, cancellationToken).ConfigureAwait(false);

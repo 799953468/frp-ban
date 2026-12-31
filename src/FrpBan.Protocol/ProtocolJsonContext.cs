@@ -7,6 +7,8 @@ namespace FrpBan.Protocol;
 [JsonSerializable(typeof(BanRequestMessage))]
 [JsonSerializable(typeof(BanResponseMessage))]
 [JsonSerializable(typeof(ErrorMessage))]
+[JsonSerializable(typeof(SyncBansRequestMessage))]
+[JsonSerializable(typeof(SyncBansResponseMessage))]
 internal partial class ProtocolJsonContext : JsonSerializerContext
 {
 }

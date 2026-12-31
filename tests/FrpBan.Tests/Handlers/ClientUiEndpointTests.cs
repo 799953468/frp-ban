@@ -510,6 +510,7 @@ public sealed class ClientUiEndpointTests
             var logs = new LiveLogBuffer();
             var reloadCoordinator = new RuleReloadCoordinator();
             var connection = new ClientConnectionService(Options.Create(settings), NullLogger<ClientConnectionService>.Instance);
+            var syncCoordinator = new BanSyncCoordinator(connection, tracker, NullLogger<BanSyncCoordinator>.Instance);
             var tester = new RuleTestService(registry);
 
             builder.Services.AddSingleton(Options.Create(settings));
@@ -518,6 +519,7 @@ public sealed class ClientUiEndpointTests
             builder.Services.AddSingleton(registry);
             builder.Services.AddSingleton(logs);
             builder.Services.AddSingleton(reloadCoordinator);
+            builder.Services.AddSingleton(syncCoordinator);
             builder.Services.AddSingleton(tester);
 
             var app = builder.Build();
@@ -547,5 +549,23 @@ public sealed class ClientUiEndpointTests
             await _app.DisposeAsync();
             _connection.Dispose();
         }
+    }
+
+    [Fact]
+    public async Task SyncBansEndpoint_RequiresAuthAndReturns503WhenDisconnected()
+    {
+        await using var unauth = await TestClientUiServer.StartAsync(authenticate: false);
+        var unauthResponse = await unauth.Client.PostAsync("/api/bans/sync", content: null);
+        Assert.Equal(HttpStatusCode.Unauthorized, unauthResponse.StatusCode);
+
+        await using var authed = await TestClientUiServer.StartAsync();
+        using var invalidBody = new StringContent("{bad", Encoding.UTF8, "application/json");
+        var badResponse = await authed.Client.PostAsync("/api/bans/sync", invalidBody);
+        Assert.Equal(HttpStatusCode.BadRequest, badResponse.StatusCode);
+
+        var disconnected = await authed.Client.PostAsync("/api/bans/sync", content: null);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, disconnected.StatusCode);
+        using var json = JsonDocument.Parse(await disconnected.Content.ReadAsStringAsync());
+        Assert.False(json.RootElement.GetProperty("success").GetBoolean());
     }
 }

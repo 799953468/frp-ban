@@ -97,6 +97,8 @@ public abstract record Message([property: JsonIgnore] MessageType Type)
             MessageType.Ping => PingMessage.FromBody(body),
             MessageType.Pong => PongMessage.FromBody(body),
             MessageType.Error => ErrorMessage.FromBody(body),
+            MessageType.SyncBansRequest => SyncBansRequestMessage.FromBody(body),
+            MessageType.SyncBansResponse => SyncBansResponseMessage.FromBody(body),
             _ => throw new InvalidDataException($"Unknown message type: {type}"),
         };
     }

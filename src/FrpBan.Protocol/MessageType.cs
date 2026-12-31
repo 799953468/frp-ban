@@ -40,4 +40,14 @@ public enum MessageType : byte
     /// Body: JSON with error message
     /// </summary>
     Error = 0x06,
+
+    /// <summary>
+    /// Paginated active ban sync request (client -> server).
+    /// </summary>
+    SyncBansRequest = 0x07,
+
+    /// <summary>
+    /// Paginated active ban sync response (server -> client).
+    /// </summary>
+    SyncBansResponse = 0x08,
 }

@@ -1,4 +1,7 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using FrpBan.Protocol;
+using Microsoft.Extensions.Logging;
 
 namespace FrpBan.Client.Services;
 
@@ -55,6 +58,14 @@ public sealed record ClientBanSnapshot(
     int TotalTracked,
     long TotalTriggers);
 
+/// <summary>Outcome of reconciling local client ban history against active server bans.</summary>
+public sealed record ClientBanSyncSummary(
+    int ImportedCount,
+    int UpdatedCount,
+    int ReconciledRemovedCount,
+    int ServerTotalCount,
+    DateTimeOffset SyncedAt);
+
 /// <summary>
 /// Bounded, thread-safe in-memory tracker for bans detected and delivered by this client.
 /// Preserves stronger active bans when weaker matches follow, mirroring server semantics.
@@ -69,6 +80,13 @@ public sealed class ClientBanTracker
     private readonly int _maxEntries;
     private readonly TimeProvider _time;
     private long _totalTriggers;
+    private long _version;
+
+    /// <summary>Raised outside the internal lock whenever tracked ban state changes.</summary>
+    public event Action? Changed;
+
+    /// <summary>Monotonically increasing state version incremented on every mutation.</summary>
+    public long Version => Volatile.Read(ref _version);
 
     /// <summary>Creates a bounded tracker using <paramref name="timeProvider"/> for timestamps and expiry checks.</summary>
     public ClientBanTracker(int maxEntries = DefaultMaxEntries, TimeProvider? timeProvider = null)
@@ -109,11 +127,16 @@ public sealed class ClientBanTracker
 
             record.PendingDeliveries++;
             record.LatestStatus = ClientBanDeliveryStatus.Pending;
+            record.SyncedFromOtherNode = false;
             if (!record.IsConfirmedActive(now))
             {
                 record.LatestServerMessage = null;
             }
+
+            Interlocked.Increment(ref _version);
         }
+
+        NotifyChanged();
     }
 
     /// <summary>Reverts a queued record when enqueuing was cancelled before the channel accepted it.</summary>
@@ -145,7 +168,11 @@ public sealed class ClientBanTracker
             {
                 _entries.Remove(ip);
             }
+
+            Interlocked.Increment(ref _version);
         }
+
+        NotifyChanged();
     }
 
     /// <summary>Marks a queued ban as retrying due to disconnect or retryable server status.</summary>
@@ -166,7 +193,11 @@ public sealed class ClientBanTracker
             {
                 record.LatestServerMessage = message;
             }
+
+            Interlocked.Increment(ref _version);
         }
+
+        NotifyChanged();
     }
 
     /// <summary>Records the terminal server outcome for a delivered ban request.</summary>
@@ -210,7 +241,304 @@ public sealed class ClientBanTracker
                 record.DisplayReason = match.Reason;
                 record.DisplayDurationSeconds = match.DurationSeconds;
             }
+
+            record.SyncedFromOtherNode = false;
+            Interlocked.Increment(ref _version);
         }
+
+        NotifyChanged();
+    }
+
+    /// <summary>
+    /// Reconciles local ban tracking against active server bans.
+    /// Imports missing active bans, updates server-extended expiries while preserving local rule metadata,
+    /// and marks locally active bans that were removed on the server as expired/unbanned.
+    /// </summary>
+    public ClientBanSyncSummary ReconcileFromServer(
+        IReadOnlyList<SyncedBanItem> serverBans,
+        bool includeAllNodes,
+        string? localNodeName = null)
+    {
+        ArgumentNullException.ThrowIfNull(serverBans);
+        var now = _time.GetUtcNow();
+        var serverByIp = new Dictionary<string, SyncedBanItem>(serverBans.Count, StringComparer.Ordinal);
+        foreach (var item in serverBans)
+        {
+            if (string.IsNullOrWhiteSpace(item.Ip))
+            {
+                continue;
+            }
+
+            serverByIp[CanonicalIp(item.Ip)] = item;
+        }
+
+        var imported = 0;
+        var updated = 0;
+        var reconciledRemoved = 0;
+        var mutated = false;
+
+        lock (_gate)
+        {
+            foreach (var (ip, item) in serverByIp)
+            {
+                var belongsToLocalNode = !string.IsNullOrWhiteSpace(item.SourceNode) &&
+                                         !string.IsNullOrWhiteSpace(localNodeName) &&
+                                         string.Equals(item.SourceNode, localNodeName, StringComparison.OrdinalIgnoreCase);
+                var fromOtherNode = !belongsToLocalNode;
+
+                if (_entries.TryGetValue(ip, out var existing))
+                {
+                    var changed = false;
+                    var incomingPermanent = item.ExpiresAt is null;
+                    if (!existing.IsConfirmedActive(now) ||
+                        existing.ConfirmedPermanent != incomingPermanent ||
+                        existing.ConfirmedUsesServerDefault ||
+                        existing.ConfirmedExpiresAt != item.ExpiresAt)
+                    {
+                        existing.HasConfirmedBan = true;
+                        existing.ConfirmedPermanent = incomingPermanent;
+                        existing.ConfirmedUsesServerDefault = false;
+                        existing.ConfirmedExpiresAt = item.ExpiresAt;
+                        existing.LastDeliveredAt ??= item.BannedAt;
+                        if (existing.LatestStatus is not (ClientBanDeliveryStatus.Applied or ClientBanDeliveryStatus.AlreadyBanned))
+                        {
+                            existing.LatestStatus = ClientBanDeliveryStatus.Applied;
+                        }
+
+                        changed = true;
+                    }
+
+                    if (changed)
+                    {
+                        updated++;
+                        mutated = true;
+                    }
+                }
+                else
+                {
+                    EnsureCapacity(now);
+                    var ruleLabel = DeriveSyncedRuleName(item, includeAllNodes, localNodeName);
+                    int? durationSeconds = item.ExpiresAt is null
+                        ? 0
+                        : Math.Max(1, (int)Math.Ceiling((item.ExpiresAt.Value - item.BannedAt).TotalSeconds));
+                    var record = new MutableBanRecord(ip, ruleLabel, item.Reason, durationSeconds, item.BannedAt)
+                    {
+                        LastTriggeredAt = item.BannedAt,
+                        LastDeliveredAt = item.BannedAt,
+                        TriggerCount = 1,
+                        PendingDeliveries = 0,
+                        LatestStatus = ClientBanDeliveryStatus.Applied,
+                        LatestServerMessage = "Synced from server",
+                        HasConfirmedBan = true,
+                        ConfirmedPermanent = item.ExpiresAt is null,
+                        ConfirmedUsesServerDefault = false,
+                        ConfirmedExpiresAt = item.ExpiresAt,
+                        SyncedFromOtherNode = fromOtherNode,
+                    };
+                    _entries.Add(ip, record);
+                    imported++;
+                    mutated = true;
+                }
+            }
+
+            foreach (var (ip, entry) in _entries)
+            {
+                if (!entry.IsConfirmedActive(now) || entry.PendingDeliveries > 0 || serverByIp.ContainsKey(ip))
+                {
+                    continue;
+                }
+
+                // During node-scoped sync, only reconcile entries that were applied by this node
+                // (avoid clearing AlreadyBanned records owned by another node or manual entries).
+                if (!includeAllNodes &&
+                    (entry.SyncedFromOtherNode || entry.LatestStatus != ClientBanDeliveryStatus.Applied))
+                {
+                    continue;
+                }
+
+                entry.ConfirmedPermanent = false;
+                entry.ConfirmedUsesServerDefault = false;
+                entry.ConfirmedExpiresAt = now;
+                entry.LatestServerMessage = "Removed on server";
+                reconciledRemoved++;
+                mutated = true;
+            }
+
+            if (mutated)
+            {
+                Interlocked.Increment(ref _version);
+            }
+        }
+
+        if (mutated)
+        {
+            NotifyChanged();
+        }
+
+        return new ClientBanSyncSummary(imported, updated, reconciledRemoved, serverByIp.Count, now);
+    }
+
+    /// <summary>Loads persisted ban history from disk when present. Corrupt or unreadable files are logged and skipped.</summary>
+    public int LoadFromFile(string path, ILogger? logger = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        if (!File.Exists(path))
+        {
+            return 0;
+        }
+
+        ClientBanHistoryDocument? doc;
+        try
+        {
+            using var stream = File.OpenRead(path);
+            doc = JsonSerializer.Deserialize(stream, ClientBanHistoryJsonContext.Default.ClientBanHistoryDocument);
+        }
+        catch (Exception ex)
+        {
+            logger?.LogWarning(ex, "Could not load client ban history from {Path}; starting with empty history", path);
+            return 0;
+        }
+
+        if (doc?.Entries is null)
+        {
+            return 0;
+        }
+
+        var now = _time.GetUtcNow();
+        var loaded = 0;
+
+        lock (_gate)
+        {
+            _totalTriggers = Math.Max(_totalTriggers, Math.Max(0, doc.TotalTriggers));
+            foreach (var item in doc.Entries)
+            {
+                if (string.IsNullOrWhiteSpace(item.Ip))
+                {
+                    continue;
+                }
+
+                var ip = CanonicalIp(item.Ip);
+                if (_entries.ContainsKey(ip))
+                {
+                    continue;
+                }
+
+                EnsureCapacity(now);
+                var status = Enum.TryParse<ClientBanDeliveryStatus>(item.LatestStatus, ignoreCase: true, out var parsed)
+                    ? parsed
+                    : ClientBanDeliveryStatus.Applied;
+                var record = new MutableBanRecord(
+                    ip,
+                    NormalizeRuleName(item.RuleName),
+                    string.IsNullOrWhiteSpace(item.Reason) ? "client request" : item.Reason,
+                    item.DurationSeconds,
+                    item.FirstTriggeredAt)
+                {
+                    LastTriggeredAt = item.LastTriggeredAt == default ? item.FirstTriggeredAt : item.LastTriggeredAt,
+                    LastDeliveredAt = item.LastDeliveredAt,
+                    TriggerCount = Math.Max(1, item.TriggerCount),
+                    // In-memory delivery queue does not survive restart; never restore phantom pending deliveries.
+                    PendingDeliveries = 0,
+                    LatestStatus = status,
+                    LatestServerMessage = item.LatestServerMessage,
+                    HasConfirmedBan = item.HasConfirmedBan,
+                    ConfirmedPermanent = item.ConfirmedPermanent,
+                    ConfirmedUsesServerDefault = item.ConfirmedUsesServerDefault,
+                    ConfirmedExpiresAt = item.ConfirmedExpiresAt,
+                    SyncedFromOtherNode = item.SyncedFromOtherNode,
+                };
+                _entries.Add(ip, record);
+                loaded++;
+            }
+        }
+
+        logger?.LogInformation("Loaded {Count} tracked ban record(s) from {Path}", loaded, path);
+        return loaded;
+    }
+
+    /// <summary>Atomically writes the current ban history snapshot to <paramref name="path"/>.</summary>
+    public async Task SaveToFileAsync(string path, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        ClientBanHistoryDocument document;
+        lock (_gate)
+        {
+            var entries = new ClientBanHistoryEntry[_entries.Count];
+            var index = 0;
+            foreach (var entry in _entries.Values)
+            {
+                entries[index++] = new ClientBanHistoryEntry(
+                    entry.Ip,
+                    entry.DisplayRuleName,
+                    entry.DisplayReason,
+                    entry.DisplayDurationSeconds,
+                    entry.LatestStatus.ToString(),
+                    entry.LatestServerMessage,
+                    entry.FirstTriggeredAt,
+                    entry.LastTriggeredAt,
+                    entry.LastDeliveredAt,
+                    entry.TriggerCount,
+                    entry.HasConfirmedBan,
+                    entry.ConfirmedPermanent,
+                    entry.ConfirmedUsesServerDefault,
+                    entry.ConfirmedExpiresAt,
+                    entry.SyncedFromOtherNode);
+            }
+
+            document = new ClientBanHistoryDocument(1, _time.GetUtcNow(), _totalTriggers, entries);
+        }
+
+        var fullPath = Path.GetFullPath(path);
+        var directory = Path.GetDirectoryName(fullPath);
+        if (!string.IsNullOrEmpty(directory))
+        {
+            Directory.CreateDirectory(directory);
+        }
+
+        var tempPath = $"{fullPath}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            await using (var stream = new FileStream(
+                tempPath,
+                FileMode.CreateNew,
+                FileAccess.Write,
+                FileShare.None,
+                bufferSize: 16_384,
+                FileOptions.Asynchronous | FileOptions.WriteThrough))
+            {
+                await JsonSerializer.SerializeAsync(
+                    stream,
+                    document,
+                    ClientBanHistoryJsonContext.Default.ClientBanHistoryDocument,
+                    cancellationToken).ConfigureAwait(false);
+                await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            File.Move(tempPath, fullPath, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(tempPath))
+            {
+                try { File.Delete(tempPath); } catch { }
+            }
+        }
+    }
+
+    private void NotifyChanged()
+    {
+        Changed?.Invoke();
+    }
+
+    private static string DeriveSyncedRuleName(SyncedBanItem item, bool includeAllNodes, string? localNodeName)
+    {
+        if (includeAllNodes && !string.IsNullOrWhiteSpace(item.SourceNode) &&
+            !string.Equals(item.SourceNode, localNodeName, StringComparison.OrdinalIgnoreCase))
+        {
+            return $"node:{item.SourceNode}";
+        }
+
+        return string.IsNullOrWhiteSpace(item.SourceNode) ? "server-manual" : "server-sync";
     }
 
     /// <summary>Returns a consistent point-in-time snapshot of all tracked bans and summary counts.</summary>
@@ -377,6 +705,7 @@ public sealed class ClientBanTracker
         public bool ConfirmedPermanent { get; set; }
         public bool ConfirmedUsesServerDefault { get; set; }
         public DateTimeOffset? ConfirmedExpiresAt { get; set; }
+        public bool SyncedFromOtherNode { get; set; }
 
         public bool IsConfirmedActive(DateTimeOffset now) =>
             HasConfirmedBan && (ConfirmedPermanent || ConfirmedUsesServerDefault ||
@@ -431,4 +760,33 @@ public sealed class ClientBanTracker
                 PendingDeliveries);
         }
     }
+}
+
+internal sealed record ClientBanHistoryDocument(
+    int Version,
+    DateTimeOffset SavedAt,
+    long TotalTriggers,
+    ClientBanHistoryEntry[] Entries);
+
+internal sealed record ClientBanHistoryEntry(
+    string Ip,
+    string RuleName,
+    string Reason,
+    int? DurationSeconds,
+    string LatestStatus,
+    string? LatestServerMessage,
+    DateTimeOffset FirstTriggeredAt,
+    DateTimeOffset LastTriggeredAt,
+    DateTimeOffset? LastDeliveredAt,
+    int TriggerCount,
+    bool HasConfirmedBan,
+    bool ConfirmedPermanent,
+    bool ConfirmedUsesServerDefault,
+    DateTimeOffset? ConfirmedExpiresAt,
+    bool SyncedFromOtherNode = false);
+
+[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
+[JsonSerializable(typeof(ClientBanHistoryDocument))]
+internal partial class ClientBanHistoryJsonContext : JsonSerializerContext
+{
 }

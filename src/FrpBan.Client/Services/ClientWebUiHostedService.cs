@@ -23,7 +23,8 @@ public sealed class ClientWebUiHostedService(
     LiveLogBuffer logBuffer,
     RuleTestService ruleTester,
     ILogger<ClientWebUiHostedService> logger,
-    RuleReloadCoordinator? reloadCoordinator = null) : IHostedService, IAsyncDisposable
+    RuleReloadCoordinator? reloadCoordinator = null,
+    BanSyncCoordinator? banSyncCoordinator = null) : IHostedService, IAsyncDisposable
 {
     /// <summary>Maximum HTTP request body size (128 KiB, sized for dry-run rule testing payloads).</summary>
     public const long MaxRequestBodySize = 131_072;
@@ -57,6 +58,10 @@ public sealed class ClientWebUiHostedService(
         if (reloadCoordinator is not null)
         {
             builder.Services.AddSingleton(reloadCoordinator);
+        }
+        if (banSyncCoordinator is not null)
+        {
+            builder.Services.AddSingleton(banSyncCoordinator);
         }
 
         var app = builder.Build();

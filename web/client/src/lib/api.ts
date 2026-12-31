@@ -1,6 +1,7 @@
 import { apiFetch as sharedApiFetch, AuthError, copyText } from "@frp-ban/shared";
 import type {
   ClientBanListResponse,
+  ClientBanSyncResponse,
   ClientLogEntry,
   ClientRuleListResponse,
   ClientRuleReloadResponse,
@@ -96,6 +97,38 @@ export function fetchBans(
     rule: params.rule,
   });
   return apiFetch<ClientBanListResponse>(`bans?${query}`, token, lang, {}, onUnauthorized);
+}
+
+export async function postSyncBans(
+  token: string,
+  lang: Lang,
+  includeAllNodes = false,
+  onUnauthorized?: () => void
+): Promise<ClientBanSyncResponse> {
+  const dict = getDict(lang);
+  const response = await fetch(new URL("api/bans/sync", window.location.href), {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ includeAllNodes }),
+    cache: "no-store",
+    credentials: "omit",
+    redirect: "error",
+  });
+  if (response.status === 401) {
+    onUnauthorized?.();
+    throw new AuthError(dict.tokenRejected);
+  }
+  const body = (await response.json().catch(() => null)) as ClientBanSyncResponse | { error?: string } | null;
+  if (body && "success" in body) {
+    return body;
+  }
+  if (!response.ok) {
+    throw new Error((body as { error?: string } | null)?.error || `Sync failed (${response.status}).`);
+  }
+  throw new Error("Unexpected sync response.");
 }
 
 export function fetchRules(token: string, lang: Lang, onUnauthorized?: () => void) {

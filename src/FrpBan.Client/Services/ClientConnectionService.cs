@@ -21,7 +21,8 @@ public sealed record ClientConnectionSnapshot(
     int ReconnectAttempts,
     DateTimeOffset? LastConnectedAt,
     DateTimeOffset? LastDisconnectedAt,
-    string? LastError);
+    string? LastError,
+    bool SupportsBanSync = false);
 
 /// <summary>Serializes TLS exchanges so health checks and bans cannot consume each other's replies.</summary>
 public sealed class ClientConnectionService : IDisposable
@@ -35,6 +36,7 @@ public sealed class ClientConnectionService : IDisposable
     private SslStream? _sslStream;
     private TcpClient? _tcpClient;
     private volatile bool _isConnected;
+    private volatile bool _serverSupportsBanSync;
     private int _reconnectAttempts;
     private int _currentDelayMs;
     private DateTimeOffset? _lastConnectedAt;
@@ -59,6 +61,12 @@ public sealed class ClientConnectionService : IDisposable
     /// <summary>Indicates whether the HELLO exchange completed successfully.</summary>
     public bool IsConnected => _isConnected;
 
+    /// <summary>Indicates whether the currently connected server advertised the ban-sync capability.</summary>
+    public bool ServerSupportsBanSync => _isConnected && _serverSupportsBanSync;
+
+    /// <summary>Normalized node name announced by this client in HELLO.</summary>
+    public string? NodeName => _nodeName;
+
     /// <summary>Returns a thread-safe connection status snapshot for the client UI.</summary>
     public ClientConnectionSnapshot GetConnectionStatus()
     {
@@ -71,7 +79,8 @@ public sealed class ClientConnectionService : IDisposable
                 _reconnectAttempts,
                 _lastConnectedAt,
                 _lastDisconnectedAt,
-                _lastError);
+                _lastError,
+                _isConnected && _serverSupportsBanSync);
         }
     }
 
@@ -109,15 +118,18 @@ public sealed class ClientConnectionService : IDisposable
                     .Serialize(), timeout.Token)
                 .ConfigureAwait(false);
             var reply = await MessageTransport.ReadAsync(stream, timeout.Token).ConfigureAwait(false);
-            if (reply is not HelloMessage { Version: ProtocolConstants.Version, ClientType: ProtocolConstants.ServerClientType })
+            if (reply is not HelloMessage { Version: ProtocolConstants.Version, ClientType: ProtocolConstants.ServerClientType } serverHello)
             {
                 throw new InvalidDataException("Server rejected HELLO.");
             }
+            var supportsBanSync = serverHello.Capabilities is { Length: > 0 } capabilities &&
+                                  Array.IndexOf(capabilities, ProtocolConstants.BanSyncCapability) >= 0;
             lock (_state)
             {
                 if (!ReferenceEquals(_sslStream, stream))
                     return false;
                 _isConnected = true;
+                _serverSupportsBanSync = supportsBanSync;
                 _reconnectAttempts = 0;
                 _lastConnectedAt = DateTimeOffset.UtcNow;
                 _lastError = null;
@@ -151,6 +163,7 @@ public sealed class ClientConnectionService : IDisposable
                 _lastDisconnectedAt = DateTimeOffset.UtcNow;
             }
             _isConnected = false;
+            _serverSupportsBanSync = false;
             _sslStream?.Dispose();
             _tcpClient?.Dispose();
             _sslStream = null;
@@ -188,6 +201,50 @@ public sealed class ClientConnectionService : IDisposable
             is PongMessage pong && pong.SequenceNumber == sequence;
     }
 
+    /// <summary>
+    /// Pulls active bans from a ban-sync capable server in bounded pages.
+    /// Returns null if disconnected, unsupported by the server, or the exchange fails.
+    /// </summary>
+    public async Task<IReadOnlyList<SyncedBanItem>?> SyncBansAsync(
+        bool includeAllNodes,
+        CancellationToken cancellationToken)
+    {
+        if (!ServerSupportsBanSync)
+        {
+            return null;
+        }
+
+        var collected = new List<SyncedBanItem>();
+        var offset = 0;
+        const int maxItems = ClientBanTracker.DefaultMaxEntries;
+
+        while (collected.Count < maxItems)
+        {
+            var limit = Math.Min(ProtocolConstants.MaxSyncPageSize, maxItems - collected.Count);
+            var response = await ExchangeAsync(
+                new SyncBansRequestMessage(offset, limit, includeAllNodes),
+                cancellationToken).ConfigureAwait(false);
+            if (response is not SyncBansResponseMessage page)
+            {
+                return null;
+            }
+
+            if (page.Items.Length > 0)
+            {
+                collected.AddRange(page.Items);
+            }
+
+            if (!page.HasMore || page.Items.Length == 0 || page.NextOffset <= offset)
+            {
+                break;
+            }
+
+            offset = page.NextOffset;
+        }
+
+        return collected;
+    }
+
     private async Task<Message?> ExchangeAsync(Message request, CancellationToken cancellationToken)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -204,6 +261,7 @@ public sealed class ClientConnectionService : IDisposable
             await stream.WriteAsync(request.Serialize(), timeout.Token).ConfigureAwait(false);
             var response = await MessageTransport.ReadAsync(stream, timeout.Token).ConfigureAwait(false);
             if (response is BanResponseMessage && request is BanRequestMessage ||
+                response is SyncBansResponseMessage && request is SyncBansRequestMessage ||
                 response is PongMessage pong && request is PingMessage ping && pong.SequenceNumber == ping.SequenceNumber)
                 return response;
             throw new InvalidDataException("Unexpected server response.");

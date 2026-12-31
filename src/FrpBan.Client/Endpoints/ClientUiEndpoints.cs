@@ -91,6 +91,7 @@ public static class ClientUiEndpoints
         app.MapGet("/app.js", (HttpContext context) => ServeAsset(context, javascript));
         app.MapGet("/api/status", GetStatus);
         app.MapGet("/api/bans", ListBans);
+        app.MapPost("/api/bans/sync", SyncBansAsync);
         app.MapGet("/api/rules", ListRules);
         app.MapPost("/api/rules/reload", ReloadRulesAsync);
         app.MapGet("/api/logs", ListLogs);
@@ -254,6 +255,52 @@ public static class ClientUiEndpoints
             registry.ActiveMonitorCount,
             registry.LastRulesReloadAt);
         return Results.Json(response, ClientUiJsonContext.Default.ClientRuleListResponse);
+    }
+
+    private static async Task<IResult> SyncBansAsync(
+        HttpContext context,
+        CancellationToken cancellationToken)
+    {
+        var coordinator = context.RequestServices.GetService<BanSyncCoordinator>();
+        if (coordinator is null)
+        {
+            return Error("Ban synchronization is not configured in this host.", StatusCodes.Status503ServiceUnavailable);
+        }
+
+        var includeAllNodes = false;
+        if (context.Request.ContentLength is > 0 ||
+            string.Equals(context.Request.Headers.TransferEncoding.ToString(), "chunked", StringComparison.OrdinalIgnoreCase))
+        {
+            ClientBanSyncRequest? body;
+            try
+            {
+                body = await JsonSerializer.DeserializeAsync(
+                    context.Request.Body,
+                    ClientUiJsonContext.Default.ClientBanSyncRequest,
+                    cancellationToken).ConfigureAwait(false);
+            }
+            catch (JsonException)
+            {
+                return Error("Invalid JSON request body.", StatusCodes.Status400BadRequest);
+            }
+
+            includeAllNodes = body?.IncludeAllNodes == true;
+        }
+
+        var result = await coordinator.SyncAsync(includeAllNodes, cancellationToken).ConfigureAwait(false);
+        var payload = new ClientBanSyncResponse(
+            result.Success,
+            result.ImportedCount,
+            result.UpdatedCount,
+            result.ReconciledRemovedCount,
+            result.ServerTotalCount,
+            result.Error,
+            result.SyncedAt);
+
+        return Results.Json(
+            payload,
+            ClientUiJsonContext.Default.ClientBanSyncResponse,
+            statusCode: result.Success ? StatusCodes.Status200OK : StatusCodes.Status503ServiceUnavailable);
     }
 
     private static async Task<IResult> ReloadRulesAsync(

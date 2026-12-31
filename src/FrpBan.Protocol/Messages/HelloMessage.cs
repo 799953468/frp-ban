@@ -13,7 +13,8 @@ public sealed record HelloMessage(
     [property: JsonRequired] string Version,
     [property: JsonRequired] string ClientType,
     [property: JsonRequired] string TokenHash,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? NodeName = null
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? NodeName = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string[]? Capabilities = null
 ) : Message(MessageType.Hello)
 {
     protected override byte[] SerializeBody()

@@ -6,6 +6,17 @@ export interface ClientConnectionSnapshot {
   lastConnectedAt: string | null;
   lastDisconnectedAt: string | null;
   lastError: string | null;
+  supportsBanSync?: boolean;
+}
+
+export interface ClientBanSyncResponse {
+  success: boolean;
+  importedCount: number;
+  updatedCount: number;
+  reconciledRemovedCount: number;
+  serverTotalCount: number;
+  error: string | null;
+  syncedAt: string;
 }
 
 export interface ClientStatusResponse {

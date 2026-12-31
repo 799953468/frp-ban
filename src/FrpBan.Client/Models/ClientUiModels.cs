@@ -71,6 +71,17 @@ internal sealed record ClientRuleReloadResponse(
     string? Error,
     DateTimeOffset ReloadedAt);
 
+internal sealed record ClientBanSyncRequest(bool? IncludeAllNodes = null);
+
+internal sealed record ClientBanSyncResponse(
+    bool Success,
+    int ImportedCount,
+    int UpdatedCount,
+    int ReconciledRemovedCount,
+    int ServerTotalCount,
+    string? Error,
+    DateTimeOffset SyncedAt);
+
 internal sealed record ClientLogListResponse(
     ClientLogEntry[] Items,
     long LastId,
@@ -92,6 +103,8 @@ internal sealed record ClientRuleTestRequest(
 [JsonSerializable(typeof(ClientBanListResponse))]
 [JsonSerializable(typeof(ClientRuleListResponse))]
 [JsonSerializable(typeof(ClientRuleReloadResponse))]
+[JsonSerializable(typeof(ClientBanSyncRequest))]
+[JsonSerializable(typeof(ClientBanSyncResponse))]
 [JsonSerializable(typeof(ClientLogListResponse))]
 [JsonSerializable(typeof(ClientLogEntry))]
 [JsonSerializable(typeof(ClientLogStreamReady))]

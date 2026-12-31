@@ -45,9 +45,11 @@ builder.Services.AddSingleton<ClientStateRegistry>();
 builder.Services.AddSingleton<RuleReloadCoordinator>();
 builder.Services.AddSingleton<RuleTestService>();
 builder.Services.AddSingleton<ClientConnectionService>();
+builder.Services.AddSingleton<BanSyncCoordinator>();
 builder.Services.AddSingleton<BanDeliveryService>();
 builder.Services.AddSingleton<RuleMatchEngine>();
 builder.Services.AddSingleton<RulesLoader>();
+builder.Services.AddHostedService<ClientBanHistoryHostedService>();
 builder.Services.AddHostedService<ClientWebUiHostedService>();
 builder.Services.AddHostedService<ClientWorker>();
 

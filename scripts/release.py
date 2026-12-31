@@ -106,6 +106,7 @@ def portable_config(payload, component="server"):
         settings = config["ClientSettings"]
         settings["RulesPath"] = "rules.d"
         settings["AppLogPath"] = "logs/frp-ban-client-.log"
+        settings["BanHistoryPath"] = "data/ban-history.json"
     write_json(payload / "appsettings.json", config)
 
 
@@ -186,6 +187,7 @@ def linux_packages(payload, rid, version, work, destination, component="server")
     if component == "client":
         config = json.loads((payload / "appsettings.json").read_text())
         config["ClientSettings"]["AppLogPath"] = "/var/log/frp-ban-client/frp-ban-client-.log"
+        config["ClientSettings"]["BanHistoryPath"] = "/var/lib/frp-ban-client/ban-history.json"
         write_json(payload / "appsettings.json", config)
     (payload / app["name"]).unlink()
     formats = ("apk",) if "musl" in rid else ("deb", "rpm", "archlinux")

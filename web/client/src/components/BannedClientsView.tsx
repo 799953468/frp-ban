@@ -3,6 +3,7 @@ import {
   Button,
   Card,
   Chip,
+  Dropdown,
   ListBox,
   SearchField,
   Select,
@@ -14,7 +15,9 @@ import {
   AlertTriangle,
   Ban,
   Check,
+  ChevronDown,
   Clock,
+  CloudDownload,
   Copy,
   FileSearch,
   ListChecks,
@@ -33,6 +36,9 @@ interface BannedClientsViewProps {
   enabledRules: number;
   totalRules: number;
   loading: boolean;
+  syncing: boolean;
+  canSync: boolean;
+  syncFeedback: string;
   error: string;
   updatedAt: string;
   search: string;
@@ -44,6 +50,7 @@ interface BannedClientsViewProps {
   onClearFilters: () => void;
   onPageChange: (page: number) => void;
   onRefresh: () => void;
+  onSyncServer: (includeAllNodes: boolean) => void;
   onViewIpLogs: (ip: string) => void;
 }
 
@@ -53,6 +60,9 @@ export function BannedClientsView({
   enabledRules,
   totalRules,
   loading,
+  syncing,
+  canSync,
+  syncFeedback,
   error,
   updatedAt,
   search,
@@ -64,6 +74,7 @@ export function BannedClientsView({
   onClearFilters,
   onPageChange,
   onRefresh,
+  onSyncServer,
   onViewIpLogs,
 }: BannedClientsViewProps) {
   const t = getDict(lang);
@@ -284,8 +295,35 @@ export function BannedClientsView({
           </Button>
         )}
 
-        <div className="ml-auto flex items-center gap-2.5">
+        <div className="ml-auto flex items-center gap-2">
           {updatedAt && <span className="hidden text-xs tabular-nums text-muted md:inline">{t.updatedAt(updatedAt)}</span>}
+          <Dropdown>
+            <Button
+              size="sm"
+              variant="tertiary"
+              className="h-9 gap-1.5 border border-border bg-surface px-3 text-xs font-medium"
+              isDisabled={!canSync || syncing}
+            >
+              {syncing ? <Spinner size="sm" /> : <CloudDownload className="size-3.5" />}
+              <span>{syncing ? t.syncingServer : t.syncServer}</span>
+              <ChevronDown className="size-3 opacity-60" />
+            </Button>
+            <Dropdown.Popover placement="bottom end">
+              <Dropdown.Menu
+                onAction={(key) => {
+                  if (key === "node") onSyncServer(false);
+                  if (key === "all") onSyncServer(true);
+                }}
+              >
+                <Dropdown.Item id="node" textValue={t.syncNodeOnly}>
+                  {t.syncNodeOnly}
+                </Dropdown.Item>
+                <Dropdown.Item id="all" textValue={t.syncAllNodes}>
+                  {t.syncAllNodes}
+                </Dropdown.Item>
+              </Dropdown.Menu>
+            </Dropdown.Popover>
+          </Dropdown>
           <Button
             size="sm"
             variant="tertiary"
@@ -298,6 +336,15 @@ export function BannedClientsView({
           </Button>
         </div>
       </div>
+
+      {syncFeedback && (
+        <Alert status="success" className="text-xs">
+          <Alert.Indicator />
+          <Alert.Content>
+            <Alert.Description>{syncFeedback}</Alert.Description>
+          </Alert.Content>
+        </Alert>
+      )}
 
       {error && (
         <Alert status="danger" className="text-xs">

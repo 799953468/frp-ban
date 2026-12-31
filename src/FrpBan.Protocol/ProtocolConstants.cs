@@ -18,6 +18,12 @@ public static class ProtocolConstants
     /// <summary>Maximum client node name length in characters.</summary>
     public const int MaxNodeNameLength = 128;
 
+    /// <summary>HELLO capability advertised by servers supporting paginated ban synchronization.</summary>
+    public const string BanSyncCapability = "ban-sync";
+
+    /// <summary>Maximum items requested per ban-sync frame (kept well under the 64 KiB frame limit).</summary>
+    public const int MaxSyncPageSize = 200;
+
     /// <summary>Sanitizes an optional client node name, returning null when blank or containing control characters.</summary>
     public static string? NormalizeNodeName(string? value)
     {

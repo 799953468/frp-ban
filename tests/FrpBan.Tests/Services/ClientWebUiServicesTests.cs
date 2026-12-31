@@ -467,4 +467,92 @@ public sealed class ClientWebUiServicesTests
             Directory.Delete(dir, recursive: true);
         }
     }
+
+    [Fact]
+    public async Task ClientBanTracker_PersistsAcrossRestartAndReconcilesWithServer()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), $"frpban-history-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        var historyPath = Path.Combine(dir, "ban-history.json");
+        var time = new MutableTimeProvider(new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero));
+
+        try
+        {
+            var tracker1 = new ClientBanTracker(timeProvider: time);
+            var sshMatch = new BanMatch("198.51.100.10", 3600, "SSH brute force", "sshd");
+            var pendingMatch = new BanMatch("198.51.100.20", 1800, "Bad request", "nginx");
+            tracker1.RecordQueued(sshMatch);
+            tracker1.RecordOutcome(sshMatch, BanStatus.Applied, "Banned");
+            tracker1.RecordQueued(pendingMatch); // never confirmed before restart
+
+            var settings = Options.Create(new ClientSettings { BanHistoryPath = historyPath });
+            await using (var store1 = new ClientBanHistoryHostedService(settings, tracker1, NullLogger<ClientBanHistoryHostedService>.Instance))
+            {
+                await store1.StartAsync(CancellationToken.None);
+                // Record one more trigger while hosted service is subscribed so flush runs on stop.
+                tracker1.RecordQueued(sshMatch);
+                tracker1.RecordOutcome(sshMatch, BanStatus.Applied, "Extended");
+                await store1.StopAsync(CancellationToken.None);
+            }
+
+            Assert.True(File.Exists(historyPath));
+
+            // Simulate full client restart into a brand-new tracker instance.
+            var tracker2 = new ClientBanTracker(timeProvider: time);
+            await using var store2 = new ClientBanHistoryHostedService(settings, tracker2, NullLogger<ClientBanHistoryHostedService>.Instance);
+            await store2.StartAsync(CancellationToken.None);
+
+            var snapshot = tracker2.GetSnapshot();
+            Assert.Equal(2, snapshot.TotalTracked);
+            Assert.Equal(3, snapshot.TotalTriggers);
+            var restoredSsh = Assert.Single(snapshot.Items, i => i.Ip == "198.51.100.10");
+            Assert.Equal("sshd", restoredSsh.RuleName);
+            Assert.Equal(2, restoredSsh.TriggerCount);
+            Assert.Equal("active", restoredSsh.EffectiveState);
+            var restoredPending = Assert.Single(snapshot.Items, i => i.Ip == "198.51.100.20");
+            Assert.Equal(0, restoredPending.PendingDeliveries);
+
+            // Reconcile against server:
+            // - 198.51.100.10 was unbanned on server -> reconciled out of active state
+            // - 198.51.100.99 exists on server for this node -> imported into tracker
+            var syncSummary = tracker2.ReconcileFromServer(
+                [new SyncedBanItem("198.51.100.99", "From server", time.GetUtcNow().AddMinutes(-5), time.GetUtcNow().AddHours(2), "node-a")],
+                includeAllNodes: false,
+                localNodeName: "node-a");
+
+            Assert.Equal(1, syncSummary.ImportedCount);
+            Assert.Equal(1, syncSummary.ReconciledRemovedCount);
+
+            var afterSync = tracker2.GetSnapshot();
+            var unbanned = Assert.Single(afterSync.Items, i => i.Ip == "198.51.100.10");
+            Assert.Equal("expired", unbanned.EffectiveState);
+            Assert.Equal("Removed on server", unbanned.ServerMessage);
+            var imported = Assert.Single(afterSync.Items, i => i.Ip == "198.51.100.99");
+            Assert.Equal("active", imported.EffectiveState);
+            Assert.Equal("server-sync", imported.RuleName);
+
+            // Full-server sync imports legacy/manual bans (SourceNode == null); a subsequent
+            // node-scoped reconnect sync must NOT wrongly expire those legacy bans.
+            tracker2.ReconcileFromServer(
+                [
+                    new SyncedBanItem("198.51.100.99", "From server", time.GetUtcNow().AddMinutes(-5), time.GetUtcNow().AddHours(2), "node-a"),
+                    new SyncedBanItem("203.0.113.55", "Legacy ban", time.GetUtcNow().AddDays(-1), time.GetUtcNow().AddDays(29), null),
+                ],
+                includeAllNodes: true,
+                localNodeName: "node-a");
+            var nodeOnlyAfterFull = tracker2.ReconcileFromServer(
+                [new SyncedBanItem("198.51.100.99", "From server", time.GetUtcNow().AddMinutes(-5), time.GetUtcNow().AddHours(2), "node-a")],
+                includeAllNodes: false,
+                localNodeName: "node-a");
+            Assert.Equal(0, nodeOnlyAfterFull.ReconciledRemovedCount);
+            var legacyStillActive = Assert.Single(tracker2.GetSnapshot().Items, i => i.Ip == "203.0.113.55");
+            Assert.Equal("active", legacyStillActive.EffectiveState);
+
+            await store2.StopAsync(CancellationToken.None);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
 }

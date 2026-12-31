@@ -17,6 +17,9 @@ namespace FrpBan.Services;
 public sealed class TcpServerService : IHostedService, IDisposable, IAsyncDisposable
 {
     private readonly ILogger<TcpServerService> _logger;
+    private static readonly string[] ServerCapabilities = [ProtocolConstants.BanSyncCapability];
+    private const int SyncPageByteBudget = 48 * 1024;
+
     private readonly PluginSettings _settings;
     private readonly IBanService _banService;
     private readonly ConnectedNodeRegistry? _nodeRegistry;
@@ -167,7 +170,13 @@ public sealed class TcpServerService : IHostedService, IDisposable, IAsyncDispos
                 _logger.LogInformation("Authenticated TLS client node {NodeName} from {Address}", nodeName, address);
 
                 // TLS authenticates the server. Do not echo a reusable credential back to the peer.
-                await WriteAsync(stream, new HelloMessage(ProtocolConstants.Version, ProtocolConstants.ServerClientType, ""),
+                await WriteAsync(
+                    stream,
+                    new HelloMessage(
+                        ProtocolConstants.Version,
+                        ProtocolConstants.ServerClientType,
+                        "",
+                        Capabilities: ServerCapabilities),
                     cancellationToken);
 
                 while (!cancellationToken.IsCancellationRequested)
@@ -192,6 +201,10 @@ public sealed class TcpServerService : IHostedService, IDisposable, IAsyncDispos
                         case BanRequestMessage ban:
                             if (sessionId is not null) _nodeRegistry?.RecordBanSubmitted(sessionId);
                             response = await HandleBanRequestAsync(ban, nodeName).ConfigureAwait(false);
+                            break;
+                        case SyncBansRequestMessage sync:
+                            if (sessionId is not null) _nodeRegistry?.RecordActivity(sessionId);
+                            response = HandleSyncBansRequest(sync, nodeName);
                             break;
                         default:
                             response = new ErrorMessage("Unexpected message type");
@@ -259,6 +272,65 @@ public sealed class TcpServerService : IHostedService, IDisposable, IAsyncDispos
             BanStatus.StorageUnavailable => "Ban is active but not yet persisted; retry later",
             _ => "Invalid IP address, reason, or duration",
         });
+    }
+
+    private SyncBansResponseMessage HandleSyncBansRequest(SyncBansRequestMessage request, string nodeName)
+    {
+        var activeBans = _banService.GetActiveBans();
+        var filtered = new List<FrpBan.Models.BanEntry>(activeBans.Count);
+        foreach (var entry in activeBans)
+        {
+            if (request.IncludeAllNodes ||
+                string.Equals(entry.SourceNode, nodeName, StringComparison.OrdinalIgnoreCase))
+            {
+                filtered.Add(entry);
+            }
+        }
+
+        filtered.Sort(static (left, right) =>
+        {
+            var timeCompare = right.BannedAt.CompareTo(left.BannedAt);
+            return timeCompare != 0 ? timeCompare : string.CompareOrdinal(left.Ip, right.Ip);
+        });
+
+        var totalCount = filtered.Count;
+        var offset = Math.Max(0, request.Offset);
+        var limit = Math.Clamp(
+            request.Limit <= 0 ? ProtocolConstants.MaxSyncPageSize : request.Limit,
+            1,
+            ProtocolConstants.MaxSyncPageSize);
+
+        if (offset >= totalCount)
+        {
+            return new SyncBansResponseMessage([], totalCount, totalCount, false);
+        }
+
+        var page = new List<SyncedBanItem>(Math.Min(limit, totalCount - offset));
+        var estimatedBytes = 96; // envelope overhead
+        for (var index = offset; index < totalCount && page.Count < limit; index++)
+        {
+            var entry = filtered[index];
+            // Conservative upper bound accounting for JSON string escaping.
+            var itemEstimate = 144 +
+                entry.Ip.Length +
+                (entry.Reason.Length * 6) +
+                ((entry.SourceNode?.Length ?? 0) * 6);
+            if (page.Count > 0 && estimatedBytes + itemEstimate > SyncPageByteBudget)
+            {
+                break;
+            }
+
+            page.Add(new SyncedBanItem(
+                entry.Ip,
+                entry.Reason,
+                entry.BannedAt,
+                entry.ExpiresAt,
+                entry.SourceNode));
+            estimatedBytes += itemEstimate;
+        }
+
+        var nextOffset = offset + page.Count;
+        return new SyncBansResponseMessage(page.ToArray(), totalCount, nextOffset, nextOffset < totalCount);
     }
 
     private async Task WriteAsync(SslStream stream, Message message, CancellationToken cancellationToken)

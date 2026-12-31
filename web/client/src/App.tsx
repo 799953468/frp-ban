@@ -11,6 +11,7 @@ import {
   fetchStatus,
   postReloadRules,
   postRuleTest,
+  postSyncBans,
   startLogStream,
 } from "./lib/api";
 import { formatClock24, getDict, type Lang } from "./lib/i18n";
@@ -56,6 +57,8 @@ export function App() {
   // Bans view state
   const [bansData, setBansData] = useState<ClientBanListResponse | null>(null);
   const [bansLoading, setBansLoading] = useState(false);
+  const [syncingBans, setSyncingBans] = useState(false);
+  const [syncFeedback, setSyncFeedback] = useState("");
   const [bansError, setBansError] = useState("");
   const [bansUpdatedAt, setBansUpdatedAt] = useState("");
   const [bansPage, setBansPage] = useState(1);
@@ -110,6 +113,7 @@ export function App() {
     setActiveTab("bans");
     setConnection(null);
     setBansData(null);
+    setSyncFeedback("");
     setRules([]);
     setLogs([]);
     setLogsPaused(false);
@@ -352,6 +356,42 @@ export function App() {
   const handleRunRuleTest = (payload: RuleTestRequest) =>
     postRuleTest(tokenRef.current, langRef.current, payload, handleUnauthorized);
 
+  const handleSyncBans = async (includeAllNodes: boolean) => {
+    if (!tokenRef.current || syncingBans) return;
+    setSyncingBans(true);
+    setBansError("");
+    setSyncFeedback("");
+    try {
+      const res = await postSyncBans(tokenRef.current, langRef.current, includeAllNodes, handleUnauthorized);
+      if (res.success) {
+        setSyncFeedback(
+          getDict(langRef.current).syncSuccess(
+            res.serverTotalCount,
+            res.importedCount,
+            res.updatedCount,
+            res.reconciledRemovedCount
+          )
+        );
+        await loadBansData(tokenRef.current, {
+          page: 1,
+          search: bansSearch,
+          status: bansStatus,
+          rule: bansRule,
+        });
+        setBansPage(1);
+        await loadStatusData(tokenRef.current);
+      } else {
+        setBansError(res.error || getDict(langRef.current).syncUnsupported);
+      }
+    } catch (err) {
+      if (!(err instanceof AuthError)) {
+        setBansError(err instanceof Error ? err.message : String(err));
+      }
+    } finally {
+      setSyncingBans(false);
+    }
+  };
+
   const handleHotReloadRules = async () => {
     if (!tokenRef.current || reloadingRules) return;
     setReloadingRules(true);
@@ -404,6 +444,9 @@ export function App() {
             enabledRules={enabledRules}
             totalRules={totalRules}
             loading={bansLoading}
+            syncing={syncingBans}
+            canSync={Boolean(connection?.connected && connection?.supportsBanSync)}
+            syncFeedback={syncFeedback}
             error={bansError}
             updatedAt={bansUpdatedAt}
             search={bansSearch}
@@ -429,6 +472,7 @@ export function App() {
             }}
             onPageChange={setBansPage}
             onRefresh={() => {
+              setSyncFeedback("");
               void loadStatusData(token);
               void loadBansData(token, {
                 page: bansPage,
@@ -436,6 +480,9 @@ export function App() {
                 status: bansStatus,
                 rule: bansRule,
               });
+            }}
+            onSyncServer={(includeAllNodes) => {
+              void handleSyncBans(includeAllNodes);
             }}
             onViewIpLogs={(ip) => {
               setJumpLogsSearch(ip);

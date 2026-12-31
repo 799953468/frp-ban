@@ -508,6 +508,87 @@ public class TlsIntegrationTests : IAsyncLifetime
         conn.Disconnect();
     }
 
+    [Fact]
+    public async Task BanSyncOverTls_PaginatesFiltersByNodeAndReconcilesUnbans()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var nodes = new ConnectedNodeRegistry();
+        var banPath = Path.Combine(_directory, "sync-bans.json");
+        var settings = new PluginSettings
+        {
+            Token = Token,
+            BanFilePath = banPath,
+            Tls = new TlsSettings
+            {
+                Enabled = true,
+                TcpListenerEnabled = true,
+                Port = 0,
+                CertificatePath = Path.Combine(_directory, "server.pfx"),
+                MaxMessagesPerMinute = 1000,
+            },
+        };
+        // Seed 230 active bans for node-a (forces multi-page sync > MaxSyncPageSize=200), 1 for node-b, 1 manual.
+        var now = DateTimeOffset.UtcNow;
+        var seeded = new List<FrpBan.Models.BanEntry>(232);
+        for (var i = 1; i <= 230; i++)
+        {
+            seeded.Add(new FrpBan.Models.BanEntry(
+                $"198.51.{i / 250}.{(i % 250) + 1}",
+                $"rule-{i}",
+                now.AddSeconds(-i),
+                now.AddHours(1),
+                "node-a"));
+        }
+        seeded.Add(new FrpBan.Models.BanEntry("203.0.113.10", "other-node-rule", now.AddMinutes(-1), now.AddHours(1), "node-b"));
+        seeded.Add(new FrpBan.Models.BanEntry("203.0.113.11", "manual-ban", now.AddMinutes(-2), now.AddHours(1), null));
+        await File.WriteAllTextAsync(banPath, System.Text.Json.JsonSerializer.Serialize(seeded), deadline.Token);
+
+        await using var banService = new BanService(Options.Create(settings), NullLogger<BanService>.Instance);
+        banService.Load();
+        var server = new TcpServerService(NullLogger<TcpServerService>.Instance, Options.Create(settings), banService, nodes);
+        _servers.Add(server);
+        await server.StartAsync(deadline.Token);
+
+        var clientSettings = new ClientSettings
+        {
+            ServerAddress = "127.0.0.1",
+            ServerPort = server.LocalEndpoint!.Port,
+            Token = Token,
+            NodeName = "node-a",
+            Tls = new ClientTlsSettings { CaCertificatePath = AuthorityPath },
+        };
+        using var conn = new ClientConnectionService(Options.Create(clientSettings), NullLogger<ClientConnectionService>.Instance);
+        Assert.True(await conn.ConnectAsync(deadline.Token));
+        Assert.True(conn.ServerSupportsBanSync);
+
+        var tracker = new ClientBanTracker();
+        var coordinator = new BanSyncCoordinator(conn, tracker, NullLogger<BanSyncCoordinator>.Instance);
+
+        // Node-scoped sync retrieves all 230 paginated entries belonging to node-a only.
+        var nodeSync = await coordinator.SyncAsync(includeAllNodes: false, deadline.Token);
+        Assert.True(nodeSync.Success);
+        Assert.Equal(230, nodeSync.ServerTotalCount);
+        Assert.Equal(230, nodeSync.ImportedCount);
+        Assert.Equal(230, tracker.GetSnapshot().ActiveCount);
+
+        // Server unbans one of node-a's IPs -> next sync reconciles it out of active state.
+        await banService.UnbanAsync("198.51.0.2");
+        var secondSync = await coordinator.SyncAsync(includeAllNodes: false, deadline.Token);
+        Assert.True(secondSync.Success);
+        Assert.Equal(229, secondSync.ServerTotalCount);
+        Assert.Equal(1, secondSync.ReconciledRemovedCount);
+        Assert.Equal(229, tracker.GetSnapshot().ActiveCount);
+
+        // Full-server sync imports node-b and manual bans as well.
+        var allSync = await coordinator.SyncAsync(includeAllNodes: true, deadline.Token);
+        Assert.True(allSync.Success);
+        Assert.Equal(231, allSync.ServerTotalCount);
+        Assert.Equal(2, allSync.ImportedCount);
+        Assert.Equal(231, tracker.GetSnapshot().ActiveCount);
+
+        conn.Disconnect();
+    }
+
     public async Task DisposeAsync()
     {
         foreach (var server in _servers)
