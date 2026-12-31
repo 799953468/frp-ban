@@ -16,15 +16,15 @@ export default defineConfig({
     },
   },
   build: {
-    outDir: path.resolve(__dirname, "../../src/FrpBan.Client/WebUi"),
+    outDir: path.resolve(import.meta.dirname, "../../src/FrpBan.Client/WebUi"),
     emptyOutDir: true,
     assetsDir: "",
     cssCodeSplit: false,
     sourcemap: false,
     chunkSizeWarningLimit: 900,
-    rollupOptions: {
+    rolldownOptions: {
       output: {
-        inlineDynamicImports: true,
+        codeSplitting: false,
         entryFileNames: "app.js",
         chunkFileNames: "app.js",
         assetFileNames: (assetInfo) => {
