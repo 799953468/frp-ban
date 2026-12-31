@@ -7,6 +7,9 @@ obj/
 .idea/
 .serena/
 
+# Node / Web UI build artifacts
+node_modules/
+
 # Publish output
 publish/
 out/

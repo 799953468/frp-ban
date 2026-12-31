@@ -6,6 +6,16 @@ using Microsoft.Extensions.Logging;
 
 namespace FrpBan.Client.Services;
 
+/// <summary>Outcome of evaluating one complete log line against a single compiled rule.</summary>
+/// <param name="Bans">Triggered ban requests, if any.</param>
+/// <param name="MatchedIps">Canonical IPs matched on this line.</param>
+/// <param name="Detail">Concise summary of threshold progress or ban action for live telemetry.</param>
+public sealed record LineEvaluation(IReadOnlyList<BanMatch> Bans, string[] MatchedIps, string? Detail)
+{
+    /// <summary>Shared empty result to avoid allocating on non-matching lines.</summary>
+    public static LineEvaluation NoMatch { get; } = new([], [], null);
+}
+
 /// <summary>Evaluates complete log lines against compiled rules. Stateless apart from the rules' own counters.</summary>
 public sealed class RuleMatchEngine(ILogger<RuleMatchEngine> logger, TimeProvider? timeProvider = null)
 {
@@ -15,19 +25,29 @@ public sealed class RuleMatchEngine(ILogger<RuleMatchEngine> logger, TimeProvide
     private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
 
     /// <summary>Returns canonical IP ban requests for a single complete log line.</summary>
-    public IReadOnlyList<BanMatch> ProcessLogLine(string logLine, CompiledRule rule)
+    public IReadOnlyList<BanMatch> ProcessLogLine(string logLine, CompiledRule rule) =>
+        EvaluateLogLine(logLine, rule).Bans;
+
+    /// <summary>Evaluates a single complete log line and returns matched IPs, threshold detail, and triggered bans.</summary>
+    public LineEvaluation EvaluateLogLine(string logLine, CompiledRule rule)
     {
         if (!rule.Enabled || logLine.Length > MaxLogLineLength)
-            return [];
+            return LineEvaluation.NoMatch;
         var ips = ExtractIps(logLine, rule.Expressions);
         if (ips.Count == 0)
-            return [];
+            return LineEvaluation.NoMatch;
 
+        var matchedIps = ips.ToArray();
         var action = rule.Definition.Action;
         if (rule.ActionKind == BanActionKind.Immediate)
-            return ips.Select(ip => new BanMatch(ip, action.BanDurationSeconds, action.Reason)).ToList();
+        {
+            var immediateBans = matchedIps.Select(ip => new BanMatch(ip, action.BanDurationSeconds, action.Reason, rule.Name)).ToList();
+            var durationLabel = action.BanDurationSeconds == 0 ? "permanent" : $"{action.BanDurationSeconds}s";
+            return new LineEvaluation(immediateBans, matchedIps, $"Immediate ban ({durationLabel})");
+        }
 
         var results = new List<BanMatch>();
+        List<string>? details = null;
         var state = rule.Threshold!;
         var now = _time.GetUtcNow();
         var cutoff = now.AddSeconds(-action.WindowSeconds);
@@ -46,7 +66,7 @@ public sealed class RuleMatchEngine(ILogger<RuleMatchEngine> logger, TimeProvide
                 state.CapacityWarningLogged = false;
             }
 
-            foreach (var ip in ips)
+            foreach (var ip in matchedIps)
             {
                 if (!state.Matches.TryGetValue(ip, out var matches))
                 {
@@ -63,15 +83,22 @@ public sealed class RuleMatchEngine(ILogger<RuleMatchEngine> logger, TimeProvide
 
                 Prune(matches, cutoff);
                 matches.Enqueue(now);
-                if (matches.Count >= action.MaxMatches)
+                var count = matches.Count;
+                if (count >= action.MaxMatches)
                 {
                     state.Matches.Remove(ip);
-                    results.Add(new BanMatch(ip, action.BanDurationSeconds, action.Reason));
+                    results.Add(new BanMatch(ip, action.BanDurationSeconds, action.Reason, rule.Name));
+                    var durationLabel = action.BanDurationSeconds == 0 ? "permanent" : $"{action.BanDurationSeconds}s";
+                    (details ??= []).Add($"{ip}: {count}/{action.MaxMatches} -> ban ({durationLabel})");
+                }
+                else
+                {
+                    (details ??= []).Add($"{ip}: {count}/{action.MaxMatches} in {action.WindowSeconds}s");
                 }
             }
         }
 
-        return results;
+        return new LineEvaluation(results, matchedIps, details is null ? null : string.Join("; ", details));
     }
 
     private HashSet<string> ExtractIps(string line, IReadOnlyList<CompiledExpression> expressions)
@@ -98,19 +125,19 @@ public sealed class RuleMatchEngine(ILogger<RuleMatchEngine> logger, TimeProvide
                         document = JsonDocument.Parse(line);
                     }
 
-                    if (document is null || Navigate(document.RootElement, expression.JsonPath!) is not { } value)
+                    if (document is null || NavigateJson(document.RootElement, expression.JsonPath!) is not { } value)
                         continue;
                     if (expression.JsonValue is not null)
                     {
-                        if (!string.Equals(Scalar(value), expression.JsonValue, StringComparison.OrdinalIgnoreCase))
+                        if (!string.Equals(ReadJsonScalar(value), expression.JsonValue, StringComparison.OrdinalIgnoreCase))
                             continue;
                         // A condition field (e.g. status=401) is not itself an IP address.
-                        if (Navigate(document.RootElement, expression.IpJsonPath!) is not { } ipValue)
+                        if (NavigateJson(document.RootElement, expression.IpJsonPath!) is not { } ipValue)
                             continue;
                         value = ipValue;
                     }
 
-                    AddIp(Scalar(value));
+                    AddIp(ReadJsonScalar(value));
                 }
                 catch (RegexMatchTimeoutException)
                 {
@@ -136,14 +163,14 @@ public sealed class RuleMatchEngine(ILogger<RuleMatchEngine> logger, TimeProvide
         }
     }
 
-    private static string? Scalar(JsonElement value) => value.ValueKind switch
+    internal static string? ReadJsonScalar(JsonElement value) => value.ValueKind switch
     {
         JsonValueKind.String => value.GetString(),
         JsonValueKind.Number or JsonValueKind.True or JsonValueKind.False => value.GetRawText(),
         _ => null,
     };
 
-    private static JsonElement? Navigate(JsonElement current, string[] path)
+    internal static JsonElement? NavigateJson(JsonElement current, string[] path)
     {
         foreach (var part in path)
         {

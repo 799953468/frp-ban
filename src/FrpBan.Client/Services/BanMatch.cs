@@ -4,4 +4,5 @@ namespace FrpBan.Client.Services;
 /// <param name="Ip">Canonical IP address.</param>
 /// <param name="DurationSeconds">Ban duration; 0 is permanent, null uses the server default.</param>
 /// <param name="Reason">Reason sent to the server.</param>
-public sealed record BanMatch(string Ip, int? DurationSeconds, string Reason);
+/// <param name="RuleName">Optional name of the rule that produced the match.</param>
+public sealed record BanMatch(string Ip, int? DurationSeconds, string Reason, string? RuleName = null);

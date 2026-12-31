@@ -5,7 +5,7 @@ using System.Text.Json;
 using FrpBan.Configuration;
 using FrpBan.Models;
 using FrpBan.Protocol;
-using FrpBan.Security;
+using FrpBan.Protocol.Security;
 using FrpBan.Services;
 using Microsoft.Extensions.Options;
 
@@ -47,8 +47,8 @@ public static class ManagementEndpoints
             context.Response.Headers["Referrer-Policy"] = "no-referrer";
             context.Response.Headers["X-Frame-Options"] = "DENY";
             context.Response.Headers.ContentSecurityPolicy =
-                "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; " +
-                "img-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+                "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; " +
+                "img-src 'self' data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
             var address = context.Connection.RemoteIpAddress;
             if (address is null || (!allowedAddresses.IsEmpty && !allowedAddresses.Contains(address)))

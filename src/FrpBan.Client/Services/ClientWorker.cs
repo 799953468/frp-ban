@@ -19,7 +19,9 @@ public sealed class ClientWorker(
     BanDeliveryService delivery,
     ILoggerFactory loggerFactory,
     IHostApplicationLifetime lifetime,
-    ILogger<ClientWorker> logger) : BackgroundService
+    ILogger<ClientWorker> logger,
+    ClientStateRegistry? stateRegistry = null,
+    LiveLogBuffer? logBuffer = null) : BackgroundService
 {
     private readonly ClientSettings _settings = settings.Value;
 
@@ -43,18 +45,22 @@ public sealed class ClientWorker(
 
     private async Task RunAsync(CancellationToken stoppingToken)
     {
-        var rules = rulesLoader.LoadRules(_settings.RulesPath).Where(rule => rule.Enabled).ToList();
+        var allRules = rulesLoader.LoadRules(_settings.RulesPath);
+        stateRegistry?.SetRules(allRules);
+        var rules = allRules.Where(rule => rule.Enabled).ToList();
         if (rules.Count == 0)
             throw new InvalidOperationException("No valid enabled rules were loaded.");
 
         using var stopping = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
         var monitorLogger = loggerFactory.CreateLogger<LogMonitor>();
+        var activeLogBuffer = _settings.WebUi.Enabled ? logBuffer : null;
         var components = new List<Task>
         {
             delivery.RunAsync(stopping.Token),
             SuperviseConnectionAsync(stopping.Token),
         };
-        components.AddRange(rules.Select(rule => LogMonitor.Create(rule, matchEngine, EnqueueAsync, monitorLogger)
+        components.AddRange(rules.Select(rule => LogMonitor
+            .Create(rule, matchEngine, EnqueueAsync, monitorLogger, activeLogBuffer, stateRegistry)
             .StartAsync(stopping.Token)));
 
         var first = await Task.WhenAny(components).ConfigureAwait(false);

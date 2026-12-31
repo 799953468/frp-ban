@@ -1,5 +1,6 @@
 using System.Net;
 using FrpBan.Configuration;
+using FrpBan.Protocol.Security;
 using Microsoft.Extensions.Options;
 
 namespace FrpBan.Security;

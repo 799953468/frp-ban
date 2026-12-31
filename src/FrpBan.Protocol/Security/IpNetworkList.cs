@@ -2,13 +2,13 @@ using System.ComponentModel.DataAnnotations;
 using System.Net;
 using System.Net.Sockets;
 
-namespace FrpBan.Security;
+namespace FrpBan.Protocol.Security;
 
 /// <summary>
 /// An immutable list of exact IP addresses and CIDR networks, used for ban exemptions and
-/// for the plugin and management allow lists. IPv4-mapped IPv6 input is treated as IPv4.
+/// for plugin and Web UI allow lists. IPv4-mapped IPv6 input is treated as IPv4.
 /// </summary>
-internal sealed class IpNetworkList
+public sealed class IpNetworkList
 {
     private readonly IPNetwork[] _networks;
 
@@ -82,7 +82,8 @@ internal sealed class IpNetworkList
         }
     }
 
-    internal static bool TryParseNetwork(string? value, out IPNetwork network)
+    /// <summary>Parses a single canonical IP address or CIDR network without host bits set.</summary>
+    public static bool TryParseNetwork(string? value, out IPNetwork network)
     {
         if (IPAddress.TryParse(value, out var address))
         {

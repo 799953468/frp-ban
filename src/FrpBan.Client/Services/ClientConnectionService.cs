@@ -13,6 +13,16 @@ using Microsoft.Extensions.Options;
 
 namespace FrpBan.Client.Services;
 
+/// <summary>Point-in-time snapshot of the client's TLS connection to the server.</summary>
+public sealed record ClientConnectionSnapshot(
+    bool Connected,
+    string ServerAddress,
+    int ServerPort,
+    int ReconnectAttempts,
+    DateTimeOffset? LastConnectedAt,
+    DateTimeOffset? LastDisconnectedAt,
+    string? LastError);
+
 /// <summary>Serializes TLS exchanges so health checks and bans cannot consume each other's replies.</summary>
 public sealed class ClientConnectionService : IDisposable
 {
@@ -26,6 +36,9 @@ public sealed class ClientConnectionService : IDisposable
     private volatile bool _isConnected;
     private int _reconnectAttempts;
     private int _currentDelayMs;
+    private DateTimeOffset? _lastConnectedAt;
+    private DateTimeOffset? _lastDisconnectedAt;
+    private string? _lastError;
     private X509Certificate2? _clientCertificate;
     private X509Certificate2? _caCertificate;
     private uint _pingSequence;
@@ -42,6 +55,22 @@ public sealed class ClientConnectionService : IDisposable
 
     /// <summary>Indicates whether the HELLO exchange completed successfully.</summary>
     public bool IsConnected => _isConnected;
+
+    /// <summary>Returns a thread-safe connection status snapshot for the client UI.</summary>
+    public ClientConnectionSnapshot GetConnectionStatus()
+    {
+        lock (_state)
+        {
+            return new ClientConnectionSnapshot(
+                _isConnected,
+                _settings.ServerAddress,
+                _settings.ServerPort,
+                _reconnectAttempts,
+                _lastConnectedAt,
+                _lastDisconnectedAt,
+                _lastError);
+        }
+    }
 
     /// <summary>Connects, validates TLS, and authenticates within one deadline.</summary>
     public async Task<bool> ConnectAsync(CancellationToken cancellationToken)
@@ -86,8 +115,10 @@ public sealed class ClientConnectionService : IDisposable
                 if (!ReferenceEquals(_sslStream, stream))
                     return false;
                 _isConnected = true;
+                _reconnectAttempts = 0;
+                _lastConnectedAt = DateTimeOffset.UtcNow;
+                _lastError = null;
             }
-            _reconnectAttempts = 0;
             _currentDelayMs = _settings.Reconnection.InitialDelayMs;
             _logger.LogInformation("Authenticated with {Server}:{Port}", _settings.ServerAddress, _settings.ServerPort);
             return true;
@@ -100,6 +131,7 @@ public sealed class ClientConnectionService : IDisposable
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "Connection or authentication failed");
+            lock (_state) { _lastError = ex.Message; }
             Disconnect();
             return false;
         }
@@ -111,6 +143,10 @@ public sealed class ClientConnectionService : IDisposable
     {
         lock (_state)
         {
+            if (_isConnected)
+            {
+                _lastDisconnectedAt = DateTimeOffset.UtcNow;
+            }
             _isConnected = false;
             _sslStream?.Dispose();
             _tcpClient?.Dispose();
@@ -123,6 +159,12 @@ public sealed class ClientConnectionService : IDisposable
     /// <returns>The server's status, or null when no response arrived (the request may be retried).</returns>
     public async Task<BanStatus?> SendBanRequestAsync(BanRequestMessage request, CancellationToken cancellationToken)
     {
+        return (await SendBanWithDetailsAsync(request, cancellationToken).ConfigureAwait(false))?.Status;
+    }
+
+    /// <summary>Sends a ban and returns the full server response, or null when no response arrived.</summary>
+    public async Task<BanResponseMessage?> SendBanWithDetailsAsync(BanRequestMessage request, CancellationToken cancellationToken)
+    {
         var response = await ExchangeAsync(request, cancellationToken).ConfigureAwait(false);
         if (response is not BanResponseMessage ban)
         {
@@ -132,7 +174,7 @@ public sealed class ClientConnectionService : IDisposable
         {
             _logger.LogWarning("Ban request for {Ip} not applied ({Status}): {Message}", request.Ip, ban.Status, ban.Message);
         }
-        return ban.Status;
+        return ban;
     }
 
     /// <summary>Sends a health check and verifies the matching sequence number.</summary>
@@ -171,6 +213,7 @@ public sealed class ClientConnectionService : IDisposable
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "Protocol exchange failed");
+            lock (_state) { _lastError = ex.Message; }
             if (acquired) Disconnect();
             return null;
         }
@@ -185,9 +228,14 @@ public sealed class ClientConnectionService : IDisposable
             _logger.LogError("Maximum reconnection attempts reached");
             return false;
         }
-        _reconnectAttempts++;
+        int attempt;
+        lock (_state)
+        {
+            _reconnectAttempts++;
+            attempt = _reconnectAttempts;
+        }
         var delay = Math.Min(_currentDelayMs, _settings.Reconnection.MaxDelayMs);
-        _logger.LogInformation("Reconnecting in {Delay}ms (attempt {Attempt})", delay, _reconnectAttempts);
+        _logger.LogInformation("Reconnecting in {Delay}ms (attempt {Attempt})", delay, attempt);
         await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
         _currentDelayMs = (int)Math.Min(_settings.Reconnection.MaxDelayMs,
             delay * _settings.Reconnection.BackoffMultiplier);

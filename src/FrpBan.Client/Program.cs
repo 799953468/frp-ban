@@ -12,6 +12,8 @@ using Serilog.Events;
 // /etc/frp-ban-client for the packaged service), environment variables, and command-line arguments.
 var builder = Host.CreateApplicationBuilder(args);
 var section = builder.Configuration.GetSection("ClientSettings");
+var liveLogBuffer = new LiveLogBuffer();
+var webUiEnabled = section.GetValue<bool>("WebUi:Enabled");
 
 var logging = new LoggerConfiguration()
     .MinimumLevel.Information()
@@ -26,6 +28,10 @@ if (section["AppLogPath"] is { Length: > 0 } appLogPath)
     logging.WriteTo.File(appLogPath, rollingInterval: RollingInterval.Day,
         rollOnFileSizeLimit: true, fileSizeLimitBytes: 104857600, retainedFileCountLimit: 30);
 }
+if (webUiEnabled)
+{
+    logging.WriteTo.Sink(new ClientLogSink(liveLogBuffer));
+}
 
 Log.Logger = logging.CreateLogger();
 builder.Logging.ClearProviders();
@@ -33,10 +39,15 @@ builder.Logging.AddSerilog();
 
 builder.Services.AddSingleton<IValidateOptions<ClientSettings>, ClientSettingsValidator>();
 builder.Services.AddOptions<ClientSettings>().Bind(section).ValidateOnStart();
+builder.Services.AddSingleton(liveLogBuffer);
+builder.Services.AddSingleton<ClientBanTracker>();
+builder.Services.AddSingleton<ClientStateRegistry>();
+builder.Services.AddSingleton<RuleTestService>();
 builder.Services.AddSingleton<ClientConnectionService>();
 builder.Services.AddSingleton<BanDeliveryService>();
 builder.Services.AddSingleton<RuleMatchEngine>();
 builder.Services.AddSingleton<RulesLoader>();
+builder.Services.AddHostedService<ClientWebUiHostedService>();
 builder.Services.AddHostedService<ClientWorker>();
 
 try

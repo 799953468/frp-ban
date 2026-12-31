@@ -8,8 +8,10 @@ namespace FrpBan.Client.Services;
 /// <summary>Processes coalesced file notifications in one worker, retaining partial UTF-8 lines.</summary>
 public sealed class FileLogMonitor(
     ILogger logger, CompiledRule rule, RuleMatchEngine matchEngine,
-    Func<IReadOnlyList<BanMatch>, Task> onMatches)
-    : LogMonitor(logger, rule, matchEngine, onMatches)
+    Func<IReadOnlyList<BanMatch>, Task> onMatches,
+    LiveLogBuffer? logBuffer = null,
+    ClientStateRegistry? stateRegistry = null)
+    : LogMonitor(logger, rule, matchEngine, onMatches, logBuffer, stateRegistry)
 {
     private readonly Channel<byte> _notifications = Channel.CreateBounded<byte>(new BoundedChannelOptions(1)
     {

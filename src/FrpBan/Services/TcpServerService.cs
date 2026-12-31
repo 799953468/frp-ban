@@ -9,7 +9,6 @@ using FrpBan.Configuration;
 using FrpBan.Protocol;
 using FrpBan.Protocol.Security;
 using FrpBan.Protocol.Transport;
-using FrpBan.Security;
 using Microsoft.Extensions.Options;
 
 namespace FrpBan.Services;

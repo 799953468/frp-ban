@@ -1,4 +1,4 @@
-using FrpBan.Security;
+using FrpBan.Protocol.Security;
 using Xunit;
 
 namespace FrpBan.Tests.Security;

@@ -1,12 +1,13 @@
-namespace FrpBan.Security;
+namespace FrpBan.Protocol.Security;
 
 /// <summary>Bounded per-IP fixed-window limiter; all state changes share one short lock.</summary>
-internal sealed class IpRateLimiter(int limit, int maxAddresses = 4096)
+public sealed class IpRateLimiter(int limit, int maxAddresses = 4096)
 {
     private readonly object _gate = new();
     private readonly Dictionary<string, Window> _windows = new(StringComparer.Ordinal);
     private long _nextCleanup;
 
+    /// <summary>Records one request from <paramref name="address"/> and returns false when the budget is exhausted.</summary>
     public bool TryAcquire(string address)
     {
         var now = Environment.TickCount64;

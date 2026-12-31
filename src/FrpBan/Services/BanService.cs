@@ -4,7 +4,7 @@ using System.Threading.Channels;
 using FrpBan.Configuration;
 using FrpBan.Models;
 using FrpBan.Protocol;
-using FrpBan.Security;
+using FrpBan.Protocol.Security;
 using Microsoft.Extensions.Options;
 
 namespace FrpBan.Services;

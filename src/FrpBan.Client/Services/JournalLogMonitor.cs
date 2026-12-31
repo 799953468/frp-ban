@@ -23,8 +23,10 @@ public sealed class JournalLogMonitor : LogMonitor
         ILogger logger,
         CompiledRule rule,
         RuleMatchEngine matchEngine,
-        Func<IReadOnlyList<BanMatch>, Task> onMatches)
-        : base(logger, rule, matchEngine, onMatches)
+        Func<IReadOnlyList<BanMatch>, Task> onMatches,
+        LiveLogBuffer? logBuffer = null,
+        ClientStateRegistry? stateRegistry = null)
+        : base(logger, rule, matchEngine, onMatches, logBuffer, stateRegistry)
     {
     }
 

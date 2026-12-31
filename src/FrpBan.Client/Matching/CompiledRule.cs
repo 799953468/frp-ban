@@ -89,6 +89,34 @@ public sealed class CompiledRule
     /// <summary>Per-IP match timestamps; present only for threshold rules.</summary>
     internal ThresholdState? Threshold { get; }
 
+    /// <summary>Returns the number of distinct IPs currently holding unexpired threshold matches.</summary>
+    internal int GetActiveTrackedCount(DateTimeOffset now)
+    {
+        if (Threshold is null)
+        {
+            return 0;
+        }
+
+        var cutoff = now.AddSeconds(-Definition.Action.WindowSeconds);
+        lock (Threshold.Gate)
+        {
+            var active = 0;
+            foreach (var queue in Threshold.Matches.Values)
+            {
+                foreach (var timestamp in queue)
+                {
+                    if (timestamp > cutoff)
+                    {
+                        active++;
+                        break;
+                    }
+                }
+            }
+
+            return active;
+        }
+    }
+
     /// <summary>Validates and compiles a rule definition.</summary>
     /// <exception cref="InvalidDataException">The definition is invalid; the message says why.</exception>
     public static CompiledRule Compile(BanRule rule)

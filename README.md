@@ -73,6 +73,7 @@ cannot block it at the source, because every connection appears to come from frp
   - [IP exemptions](#ip-exemptions)
   - [Web UI](#web-ui)
   - [Client](#client)
+  - [Client Web UI](#client-web-ui)
   - [Ban rules](#ban-rules)
   - [Systemd journal rules](#systemd-journal-rules)
 - [Operations](#operations)
@@ -380,11 +381,60 @@ The list response contains `items`, `total`, `page`, `pageSize`, `activeCount`,
 | `ConnectionTimeoutSeconds` | `15` | Connect + handshake timeout. |
 | `RequestTimeoutSeconds` | `10` | Ban request timeout. |
 | `MaxPendingBans` | `1024` | In-memory queue size while disconnected. |
+| `WebUi.*` | disabled | Optional embedded client console; see [Client Web UI](#client-web-ui). |
 
 TLS is always used. Log monitors start immediately, even if the server is unreachable;
 detected attacks are queued and delivered after reconnecting. The queue is in memory
 only and is not persisted across restarts. Invalid settings, or rule sources with no
 valid enabled rule, stop the client with exit code 1.
+
+### Client Web UI
+
+An optional embedded console is served at `http://127.0.0.1:9001/` when enabled. It is
+**disabled by default** (no HTTP port is opened) and requires its own token that differs
+from `ClientSettings.Token`:
+
+```json
+"WebUi": {
+  "Enabled": true,
+  "ListenUrl": "http://127.0.0.1:9001",
+  "AllowedAddresses": ["127.0.0.1", "::1"]
+}
+```
+
+```bash
+ClientSettings__WebUi__Token=$(openssl rand -hex 32)   # 32–256 printable ASCII characters, no spaces
+```
+
+- **Banned clients** — View IPs detected and submitted by this client since startup, with the triggering rule, delivery status (`Applied`, `AlreadyBanned`, `Pending`, `Retrying`, `Exempt`, `Invalid`, `CapacityReached`), trigger count, and expiry.
+- **Live logs** — Stream client operational logs and monitored source lines in real time over SSE with a source sidebar, side-by-side pinned split pane, regex and inverse (`!=`) search with match highlighting, multi-level toggles, consecutive repeat folding (`×N`), inline JSON formatting with a slide-over details drawer, interactive volume histogram time-range filter, log export, and one-click **Test** jump to the Rule tester.
+- **Rule tester** — Dry-run loaded rules or custom YAML against sample log lines in isolation; never mutates live threshold counters or sends real bans to the server.
+- **Hardened by default** — Loopback listener and allowlist, separate bearer token kept only in tab memory, 120 req/min per-IP rate limit, 128 KiB body cap, and strict CSP/security headers.
+
+For remote access, prefer an SSH tunnel:
+
+```bash
+ssh -L 19001:127.0.0.1:9001 user@your-client-host
+# then open http://127.0.0.1:19001/
+```
+
+<details>
+<summary><b>Client Web UI API reference</b></summary>
+
+All `/api/*` requests require `Authorization: Bearer <client-ui-token>` (query-string
+tokens are not accepted). Limited to 120 requests per socket IP per minute; bodies are
+limited to 128 KiB.
+
+| Method | Route | Description |
+|--------|-------|-------------|
+| `GET` | `/api/status` | Server connection snapshot, loaded rule counts, and ban summary counts |
+| `GET` | `/api/bans` | Query: `search`, `status` (`all`, `active`, `pending`, `rejected`, `expired`), `rule`, `page`, `pageSize` (1–100) |
+| `GET` | `/api/rules` | Loaded rules (enabled and disabled), live match/ban stats, and YAML representation |
+| `GET` | `/api/logs` | Query: `stream` (`all`, `client`, `source`), `level`, `rule`, `search`, `matchedOnly`, `afterId`, `limit` (1–1000) |
+| `GET` | `/api/logs/stream` | Authenticated Server-Sent Events (`text/event-stream`) stream with `stream`, `afterId`, `initialLimit` |
+| `POST` | `/api/rules/test` | JSON: `mode` (`loaded` \| `yaml`), `ruleName`, `includeDisabled`, `yaml`, `lines` (1–200 lines) |
+
+</details>
 
 ### Ban rules
 

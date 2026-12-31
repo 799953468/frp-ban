@@ -1,5 +1,5 @@
 using System.ComponentModel.DataAnnotations;
-using FrpBan.Security;
+using FrpBan.Protocol.Security;
 
 namespace FrpBan.Configuration;
 

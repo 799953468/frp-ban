@@ -52,6 +52,9 @@ public sealed class ClientSettings : IValidatableObject
     /// <summary>Maximum queued bans retained in memory during a connection outage.</summary>
     public int MaxPendingBans { get; set; } = 1024;
 
+    /// <summary>Optional embedded Web UI for viewing bans, streaming live logs, and testing rules.</summary>
+    public ClientWebUiSettings WebUi { get; set; } = new();
+
     /// <inheritdoc/>
     public IEnumerable<ValidationResult> Validate(ValidationContext validationContext)
     {
@@ -92,6 +95,18 @@ public sealed class ClientSettings : IValidatableObject
             Reconnection.HealthCheckIntervalMs < 1)
         {
             yield return new ValidationResult("Invalid reconnection policy.");
+        }
+
+        if (WebUi is null)
+        {
+            yield return new ValidationResult("WebUi must be a configuration object.");
+        }
+        else
+        {
+            foreach (var result in WebUi.Validate(Token))
+            {
+                yield return result;
+            }
         }
     }
 }
